@@ -98,7 +98,7 @@ cp out/arch/arm64/boot/dtbo.img "$stage/dtbo.img"
         echo "EXPERIMENTAL mq runtime-PM backport: requires device suspend/resume and integrity retest"
     fi
     if [[ "$variant" == *-adios-prototype ]]; then
-        echo "EXPERIMENTAL ADIOS prototype: fixed settings, no scheduler merging"
+        echo "EXPERIMENTAL ADIOS prototype (3.3.0-electro): 4.14-safe scheduler merging and sysfs tunables"
         if grep -qx 'CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y' out/.config; then
             echo "ADIOS is the boot default on supported queues; mq-deadline remains the fallback"
         else

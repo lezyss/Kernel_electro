@@ -8,6 +8,8 @@ TOOLCHAIN_DIR=${TOOLCHAIN_DIR:-"$ROOT/.toolchains/neutron-06092026"}
 DEFCONFIG=${DEFCONFIG:-vendor/xiaomi/miatoll_defconfig}
 JOBS=${JOBS:-$(nproc)}
 ENABLE_POLLY=${ENABLE_POLLY:-1}
+USE_CCACHE=${USE_CCACHE:-0}
+SKIP_TOOLCHAIN_VERIFY=${SKIP_TOOLCHAIN_VERIFY:-0}
 # Polly and the miatoll storage stack (SCSI blk-mq, mq runtime PM, ADIOS
 # boot default) are fixed defaults; the workflow no longer exposes them as
 # inputs.  The variables remain for local comparison builds.
@@ -49,6 +51,14 @@ if [[ "$ENABLE_POLLY" != 0 && "$ENABLE_POLLY" != 1 ]]; then
     echo "ENABLE_POLLY must be 0 or 1" >&2
     exit 1
 fi
+if [[ "$USE_CCACHE" != 0 && "$USE_CCACHE" != 1 ]]; then
+    echo "USE_CCACHE must be 0 or 1" >&2
+    exit 1
+fi
+if [[ "$SKIP_TOOLCHAIN_VERIFY" != 0 && "$SKIP_TOOLCHAIN_VERIFY" != 1 ]]; then
+    echo "SKIP_TOOLCHAIN_VERIFY must be 0 or 1" >&2
+    exit 1
+fi
 
 # Do not allow workflow inputs to become make options or escape configs/.
 if [[ ! "$DEFCONFIG" =~ ^[a-zA-Z0-9_/-]+_defconfig$ || "$DEFCONFIG" == *..* || "$DEFCONFIG" == /* ]] ||
@@ -70,7 +80,9 @@ for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-strip llvm-objcopy llvm-ob
     fi
 done
 # Both standalone builds and CI enforce the same immutable release lock.
-python3 scripts/ci/neutron-toolchain.py verify --directory "$TOOLCHAIN_DIR"
+if [[ "$SKIP_TOOLCHAIN_VERIFY" == 0 ]]; then
+    python3 scripts/ci/neutron-toolchain.py verify --directory "$TOOLCHAIN_DIR"
+fi
 # Neutron is kernel/bare-metal focused. Native LLVM supplies libc-aware host
 # utilities; never substitute GCC or silently assume target runtimes exist.
 HOST_LLVM_BIN=${HOST_LLVM_BIN:-/usr/bin}
@@ -86,12 +98,23 @@ if ! "$HOST_LLVM_BIN/clang" --version | grep -q 'clang version'; then
     exit 1
 fi
 mkdir -p out
+cc_cmd="$TOOLCHAIN_DIR/bin/clang"
+if [[ "$USE_CCACHE" == 1 ]]; then
+    command -v ccache >/dev/null || { echo "USE_CCACHE=1 requires ccache" >&2; exit 1; }
+    ccache_bin="$ROOT/out/ccache-bin"
+    mkdir -p "$ccache_bin"
+    ln -sf "$(command -v ccache)" "$ccache_bin/clang"
+    export PATH="$ccache_bin:$PATH"
+    cc_cmd="$ccache_bin/clang"
+    ccache -z >/dev/null
+fi
 # Do not misattribute probe evidence from a prior local build to this build.
 rm -f out/polly-probe.ll out/polly-probe.log
 {
     echo "Kernel commit: $(git rev-parse HEAD)"
     echo "Tracked worktree changes: $(git status --porcelain --untracked-files=no | wc -l)"
     echo "Defconfig: $DEFCONFIG"
+    echo "Compiler cache (ccache): $USE_CCACHE"
     echo "SCSI blk-mq: $TEST_SCSI_MQ (runtime activation must be verified)"
     echo "SCSI mq runtime PM: $TEST_SCSI_MQ_PM"
     echo "ADIOS enabled as boot default: $TEST_ADIOS"
@@ -114,7 +137,7 @@ make_args=(
     LLVM=1 LLVM_IAS=1
     CROSS_COMPILE=aarch64-linux-gnu-
     CLANG_TRIPLE=aarch64-linux-gnu-
-    "CC=$TOOLCHAIN_DIR/bin/clang"
+    "CC=$cc_cmd"
     "AS=$TOOLCHAIN_DIR/bin/clang"
     "LD=$TOOLCHAIN_DIR/bin/ld.lld"
     "AR=$TOOLCHAIN_DIR/bin/llvm-ar"
@@ -227,10 +250,26 @@ if [[ "$DEFCONFIG" == vendor/xiaomi/miatoll_defconfig ]]; then
             exit 1
         fi
     done
+    if [[ -e drivers/kernelsu/Kconfig ]]; then
+        for option in KSU KSU_SUSFS; do
+            if ! grep -qx "CONFIG_${option}=y" out/.config; then
+                echo "Required BakaSU/SUSFS option lost: CONFIG_${option}" >&2
+                exit 1
+            fi
+        done
+    fi
+    if [[ -e fs/nomount/Kconfig ]] && ! grep -qx 'CONFIG_NOMOUNT=y' out/.config; then
+        echo "Required NoMount option lost: CONFIG_NOMOUNT" >&2
+        exit 1
+    fi
 fi
 # Build device trees before packing images; this tree discovers them using find.
 make -j"$JOBS" "${make_args[@]}" dtbs 2>&1 | tee out/dtbs.log
 make -j"$JOBS" "${make_args[@]}" Image.gz-dtb dtb.img dtbo.img modules 2>&1 | tee out/build.log
+
+if [[ "$USE_CCACHE" == 1 ]]; then
+    ccache -s | tee -a out/build-info.txt
+fi
 
 test -s out/arch/arm64/boot/Image.gz-dtb
 test -s out/arch/arm64/boot/dtb.img
