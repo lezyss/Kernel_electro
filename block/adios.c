@@ -4,10 +4,10 @@
  * Copyright (C) 2025 Masahito Suzuki
  *
  * Experimental 4.14 adaptation of firelzrd/adios at 8117e935197f.
- * Single hardware queue only; merging and shallow tag throttling deliberately
- * omitted. Native blk-mq tag limits remain in force. Model updates run from
- * completions, not a rearmable timer. See Documentation/dev-tools/adios-review.
-
+ * Single hardware queue only; shallow tag throttling omitted due to 4.14
+ * per-word sbitmap semantics. Native blk-mq tag limits remain in force.
+ * Model updates run from completions, not a rearmable timer.
+ * See Documentation/dev-tools/adios-review.
  */
 #include <linux/bio.h>
 #include <linux/blkdev.h>
@@ -32,7 +32,7 @@
 #include "blk-mq.h"
 #include "blk-mq-sched.h"
 
-#define ADIOS_VERSION "3.3.0-electro-prototype1"
+#define ADIOS_VERSION "3.3.0-electro"
 
 /* Request Types:
  *
@@ -324,7 +324,28 @@ static const int adios_prio_to_wmult[40] = {
 };
 
 static inline bool compliant(struct adios_data *ad, u32 flag) {
-	return ad->compliance_flags & flag;
+	return READ_ONCE(ad->compliance_flags) & flag;
+}
+
+static void reset_lm_buckets_data(struct lm_buckets *buckets)
+{
+	memset(buckets->small_bucket, 0, sizeof(buckets->small_bucket));
+	memset(buckets->large_bucket, 0, sizeof(buckets->large_bucket));
+}
+
+static void lm_reset_pcpu_buckets(struct latency_model *model)
+{
+	int cpu;
+
+	for_each_possible_cpu(cpu) {
+		struct lm_buckets *pcpu_b = per_cpu_ptr(model->pcpu_buckets, cpu);
+		struct lm_buckets *snap   = per_cpu_ptr(model->pcpu_snapshot, cpu);
+
+		spin_lock(&pcpu_b->lock);
+		reset_lm_buckets_data(pcpu_b);
+		reset_lm_buckets_data(snap);
+		spin_unlock(&pcpu_b->lock);
+	}
 }
 
 // Count the number of entries in aggregated small buckets
@@ -706,6 +727,37 @@ static inline u32 eval_adios_state(struct adios_data *ad, u32 shift)
 static void insert_to_prio_queue(struct adios_data *ad,
 		struct request *rq, bool pq_idx);
 
+static inline u64 adios_compute_deadline(struct adios_data *ad,
+		struct request *rq, struct adios_rq_data *rd) {
+	u64 deadline = rd->start_ns;
+
+	/* Tier-2: Synchronous Requests
+	 * - Needs to be FIFO within a same optype
+	 * - Relaxed order between different optypes
+	 * - basically needs to be processed in early time
+	 *
+	 * Tier-3: Asynchronous Requests
+	 * - Can be reordered and delayed freely */
+	if (!(rq->cmd_flags & REQ_SYNC)) {
+		deadline += READ_ONCE(ad->latency_target[adios_optype(rq)]);
+		if (!compliant(ad, ADIOS_CF_FIXORDER))
+			deadline += rd->pred_lat;
+	}
+	return deadline;
+}
+
+static inline void adios_refresh_rq_pred(struct adios_data *ad,
+		struct request *rq, struct adios_rq_data *rd) {
+	u32 limit = READ_ONCE(ad->lat_model_latency_limit);
+	u8 optype = adios_optype(rq);
+
+	rd->block_size = blk_rq_bytes(rq);
+	rd->pred_lat =
+		latency_model_predict(&ad->latency_model[optype], rd->block_size);
+	if (unlikely(rd->pred_lat > limit))
+		rd->pred_lat = limit;
+}
+
 // Add a request to the deadline-sorted red-black tree
 static void add_to_dl_tree(
 		struct adios_data *ad, bool dl_idx, struct request *rq) {
@@ -717,19 +769,7 @@ static void add_to_dl_tree(
 	u64 deadline;
 	bool was_empty = RB_EMPTY_ROOT(&root->rb_root);
 
-	/* Tier-2: Synchronous Requests
-	 * - Needs to be FIFO within a same optype
-	 * - Relaxed order between different optypes
-	 * - basically needs to be processed in early time */
-	rd->deadline = rd->start_ns;
-
-	/* Tier-3: Aynchronous Requests
-	 * - Can be reordered and delayed freely */
-	if (!(rq->cmd_flags & REQ_SYNC)) {
-		rd->deadline += ad->latency_target[adios_optype(rq)];
-		if (!compliant(ad, ADIOS_CF_FIXORDER))
-			rd->deadline += rd->pred_lat;
-	}
+	rd->deadline = adios_compute_deadline(ad, rq, rd);
 
 	// Now quantize the deadline (-> dlg->deadline == RB-Tree key)
 	deadline = rd->deadline & ~((1ULL << ADIOS_QUANTUM_SHIFT) - 1);
@@ -771,6 +811,83 @@ found:
 		set_adios_state(ad, ADIOS_STATE_DL, dl_idx, true);
 }
 
+static void reposition_in_dl_tree(
+		struct adios_data *ad, bool dl_idx, struct request *rq) {
+	struct rb_root_cached *root = &ad->dl_tree[dl_idx];
+	struct adios_rq_data *rd = get_rq_data(rq);
+	struct dl_group *old_dlg, *dlg = NULL, *new_dlg = NULL;
+	struct rb_node **link, *parent;
+	bool leftmost;
+	u64 deadline;
+
+	if (!rd || !rd->dl_group || rd->managed)
+		return;
+
+	adios_refresh_rq_pred(ad, rq, rd);
+	rd->deadline = adios_compute_deadline(ad, rq, rd);
+	deadline = rd->deadline & ~((1ULL << ADIOS_QUANTUM_SHIFT) - 1);
+
+	old_dlg = container_of(rd->dl_group, struct dl_group, rqs);
+	if (deadline == old_dlg->deadline)
+		return;
+
+	link = &(root->rb_root.rb_node);
+	while (*link) {
+		struct dl_group *cur = rb_entry(*link, struct dl_group, node);
+		s64 diff = deadline - cur->deadline;
+
+		if (diff < 0)
+			link = &((*link)->rb_left);
+		else if (diff > 0)
+			link = &((*link)->rb_right);
+		else {
+			dlg = cur;
+			break;
+		}
+	}
+
+	if (!dlg) {
+		new_dlg = kmem_cache_zalloc(ad->dl_group_pool, GFP_ATOMIC);
+		if (!new_dlg) {
+			/* Keep request safely in its existing dl_group; never
+			 * move an elv_rqhash/last_merge request to prio_queue. */
+			return;
+		}
+	}
+
+	list_del_init(&rd->dl_node);
+	if (list_empty(&old_dlg->rqs)) {
+		rb_erase_cached(&old_dlg->node, root);
+		kmem_cache_free(ad->dl_group_pool, old_dlg);
+	}
+
+	if (!dlg) {
+		link = &(root->rb_root.rb_node);
+		parent = NULL;
+		leftmost = true;
+		while (*link) {
+			dlg = rb_entry(*link, struct dl_group, node);
+			s64 diff = deadline - dlg->deadline;
+
+			parent = *link;
+			if (diff < 0) {
+				link = &((*link)->rb_left);
+			} else {
+				link = &((*link)->rb_right);
+				leftmost = false;
+			}
+		}
+		new_dlg->deadline = deadline;
+		INIT_LIST_HEAD(&new_dlg->rqs);
+		rb_link_node(&new_dlg->node, parent, link);
+		rb_insert_color_cached(&new_dlg->node, root, leftmost);
+		dlg = new_dlg;
+	}
+
+	list_add_tail(&rd->dl_node, &dlg->rqs);
+	rd->dl_group = &dlg->rqs;
+}
+
 // Remove a request from the deadline-sorted red-black tree
 static void del_from_dl_tree(
 		struct adios_data *ad, bool dl_idx, struct request *rq) {
@@ -797,18 +914,74 @@ static void remove_request(struct adios_data *ad, struct request *rq) {
 	list_del_init(&rq->queuelist);
 
 	// We might not be on the rbtree, if we are doing an insert merge
-	if (rd->dl_group)
+	if (rd && rd->dl_group)
 		del_from_dl_tree(ad, dl_idx, rq);
 
-
+	elv_rqhash_del(ad->queue, rq);
+	if (ad->queue->last_merge == rq)
+		ad->queue->last_merge = NULL;
 }
 
-/* No merge callbacks or insert merging in prototype1. This avoids mixing
- * deferred-free modern merge ownership with the native synchronous-free API.
- */
-static bool adios_allow_merge(struct request_queue *q, struct request *rq,
-			      struct bio *bio)
-{
+// Handle request merging after a bio merge operation
+static void adios_request_merged(struct request_queue *q, struct request *req,
+				 enum elv_merge type) {
+	struct adios_data *ad = q->elevator->elevator_data;
+
+	reposition_in_dl_tree(ad, adios_optype_not_read(req), req);
+}
+
+// Handle merging of requests after one has been merged into another
+static void adios_merged_requests(struct request_queue *q, struct request *req,
+				  struct request *next) {
+	struct adios_data *ad = q->elevator->elevator_data;
+	struct adios_rq_data *req_rd = get_rq_data(req);
+	struct adios_rq_data *next_rd = get_rq_data(next);
+
+	lockdep_assert_held(&ad->lock);
+
+	if (req_rd && next_rd && next_rd->start_ns < req_rd->start_ns)
+		req_rd->start_ns = next_rd->start_ns;
+
+	// Kill knowledge of next, this one is a goner
+	remove_request(ad, next);
+	reposition_in_dl_tree(ad, adios_optype_not_read(req), req);
+}
+
+// Try to merge a bio into an existing rq before associating it with an rq
+static bool adios_bio_merge(struct blk_mq_hw_ctx *hctx, struct bio *bio) {
+	struct request_queue *q = hctx->queue;
+	struct adios_data *ad = q->elevator->elevator_data;
+	struct request *free = NULL;
+	unsigned long flags;
+	bool ret;
+
+	if (!spin_trylock_irqsave(&ad->lock, flags))
+		return false;
+
+	ret = blk_mq_sched_try_merge(q, bio, &free);
+	spin_unlock_irqrestore(&ad->lock, flags);
+
+	if (free)
+		blk_mq_free_request(free);
+
+	return ret;
+}
+
+static bool merge_or_insert_to_dl_tree(struct adios_data *ad,
+		struct request *rq, struct request_queue *q) {
+	struct adios_rq_data *rd = get_rq_data(rq);
+
+	if (blk_mq_sched_try_insert_merge(q, rq))
+		return true;
+
+	add_to_dl_tree(ad, adios_optype_not_read(rq), rq);
+
+	if (rd && rd->dl_group && rq_mergeable(rq)) {
+		elv_rqhash_add(q, rq);
+		if (!q->last_merge)
+			q->last_merge = rq;
+	}
+
 	return false;
 }
 
@@ -837,15 +1010,11 @@ static void insert_to_prio_queue(struct adios_data *ad,
 // Insert a request into the scheduler (after Read & Write models stabilized)
 static void insert_request_post_stability(struct blk_mq_hw_ctx *hctx,
 		struct request *rq, bool at_head) {
-	struct adios_data *ad = hctx->queue->elevator->elevator_data;
+	struct request_queue *q = hctx->queue;
+	struct adios_data *ad = q->elevator->elevator_data;
 	struct adios_rq_data *rd = get_rq_data(rq);
-	u8 optype = adios_optype(rq);
 
-	rd->block_size = blk_rq_bytes(rq);
-	rd->pred_lat =
-		latency_model_predict(&ad->latency_model[optype], rd->block_size);
-	if (unlikely(rd->pred_lat > ad->lat_model_latency_limit))
-		rd->pred_lat = ad->lat_model_latency_limit;
+	adios_refresh_rq_pred(ad, rq, rd);
 
 	/* Tier-0: BLK_MQ_INSERT_AT_HEAD Requests */
 	if (at_head) {
@@ -853,7 +1022,7 @@ static void insert_request_post_stability(struct blk_mq_hw_ctx *hctx,
 		return;
 	}
 
-	add_to_dl_tree(ad, adios_optype_not_read(rq), rq);
+	merge_or_insert_to_dl_tree(ad, rq, q);
 }
 
 // Insert a request into the scheduler (before Read & Write models stabilizes)
@@ -861,15 +1030,10 @@ static void insert_request_pre_stability(struct blk_mq_hw_ctx *hctx,
 		struct request *rq, bool at_head) {
 	struct adios_data *ad = hctx->queue->elevator->elevator_data;
 	struct adios_rq_data *rd = get_rq_data(rq);
-	u8 optype = adios_optype(rq);
 	u8 pq_idx = !(at_head);
 	bool stable = false;
 
-	rd->block_size = blk_rq_bytes(rq);
-	rd->pred_lat =
-		latency_model_predict(&ad->latency_model[optype], rd->block_size);
-	if (unlikely(rd->pred_lat > ad->lat_model_latency_limit))
-		rd->pred_lat = ad->lat_model_latency_limit;
+	adios_refresh_rq_pred(ad, rq, rd);
 
 	insert_to_prio_queue(ad, rq, pq_idx);
 
@@ -880,7 +1044,7 @@ static void insert_request_pre_stability(struct blk_mq_hw_ctx *hctx,
 	rcu_read_unlock();
 
 	if (stable)
-		ad->models_stable = true;
+		WRITE_ONCE(ad->models_stable, true);
 }
 
 // Insert multiple requests into the scheduler
@@ -908,7 +1072,7 @@ static void adios_insert_requests(struct blk_mq_hw_ctx *hctx,
 				list_add_tail(&rq->queuelist, &ad->prio_queue[0]);
 				set_adios_state(ad, ADIOS_STATE_PQ, 0, true);
 				spin_unlock_irqrestore(&ad->pq_lock, pq_flags);
-			} else if (likely(ad->models_stable)) {
+			} else if (likely(READ_ONCE(ad->models_stable))) {
 				insert_request_post_stability(hctx, rq, at_head);
 			} else {
 				insert_request_pre_stability(hctx, rq, at_head);
@@ -1001,13 +1165,15 @@ static bool fill_batch_queues(struct adios_data *ad, u64 tpl) {
 	memset(&ad->batch_count[page], 0, sizeof(ad->batch_count[page]));
 
 	ad->bq_batch_order[page] =
-		bq_batch_order = ad->batch_order;
+		bq_batch_order = READ_ONCE(ad->batch_order);
 
 	unsigned long flags;
 	do {
 	spin_lock_irqsave(&ad->lock, flags);
 	for (int i = 0; i < ADIOS_MAX_DELETES_PER_LOCK; i++) {
 		bool has_base = false;
+		u64 glw = READ_ONCE(ad->global_latency_window);
+		u32 blimit;
 
 		dl_queued = eval_adios_state(ad, ADIOS_STATE_DL);
 		// Check if there are any requests queued in the deadline tree
@@ -1034,6 +1200,7 @@ static bool fill_batch_queues(struct adios_data *ad, u64 tpl) {
 
 		rq = rd->rq;
 		optype = adios_optype(rq);
+		blimit = READ_ONCE(ad->batch_limit[optype]);
 
 		rcu_read_lock();
 		has_base =
@@ -1042,8 +1209,8 @@ static bool fill_batch_queues(struct adios_data *ad, u64 tpl) {
 
 		// Check batch size and total predicted latency
 		if (count && (!has_base ||
-				ad->batch_count[page][optype] >= ad->batch_limit[optype] ||
-				(tpl + added_lat + rd->pred_lat) > ad->global_latency_window)) {
+				ad->batch_count[page][optype] >= blimit ||
+				(tpl + added_lat + rd->pred_lat) > glw)) {
 			stop = true;
 			break;
 		}
@@ -1173,7 +1340,8 @@ static struct request *dispatch_from_bq(struct adios_data *ad) {
 	// current page is empty or the total ongoing latency is below the threshold
 	if (!bq_page_has_rq(bq_state, !ad->bq_page) &&
 			(!bq_curr_page_has_rq || (!tpl || tpl < div_u64(
-			ad->global_latency_window * ad->bq_refill_below_ratio, 100))) &&
+			READ_ONCE(ad->global_latency_window) *
+			READ_ONCE(ad->bq_refill_below_ratio), 100))) &&
 			eval_this_adios_state(state, ADIOS_STATE_DL))
 		fill_batch_queues(ad, tpl);
 
@@ -1314,7 +1482,7 @@ static void adios_completed_request(struct request *rq) {
 
 	local_irq_restore(flags);
 
-	if (latency > ad->lat_model_latency_limit)
+	if (latency > READ_ONCE(ad->lat_model_latency_limit))
 		return;
 
 	latency_model_input(ad, &ad->latency_model[optype],
@@ -1361,6 +1529,45 @@ static int adios_init_hctx(struct blk_mq_hw_ctx *hctx, unsigned int hctx_idx)
 		blk_queue_nonrot(hctx->queue) ? 0 : -EINVAL;
 }
 
+
+static int sideload_latency_model(struct adios_data *ad, u8 optype,
+		u64 base, u64 slope)
+{
+	struct latency_model *model = &ad->latency_model[optype];
+	struct latency_model_params *old_params, *new_params;
+	unsigned long flags;
+
+	new_params = kzalloc(sizeof(*new_params), GFP_KERNEL);
+	if (!new_params)
+		return -ENOMEM;
+
+	spin_lock_irqsave(&model->update_lock, flags);
+
+	old_params = rcu_dereference_protected(model->params,
+			lockdep_is_held(&model->update_lock));
+
+	new_params->last_update_jiffies = jiffies;
+	model->next_update = jiffies + (base ? msecs_to_jiffies(100) : 0);
+
+	if (base || slope) {
+		new_params->base = base;
+		new_params->small_sum_delay = base;
+		new_params->small_count = 1;
+
+		new_params->slope = slope;
+		new_params->large_sum_delay = slope;
+		new_params->large_sum_bsize = 1024;
+	}
+
+	lm_reset_pcpu_buckets(model);
+	reset_lm_buckets_data(&ad->aggr_buckets[optype]);
+
+	rcu_assign_pointer(model->params, new_params);
+	spin_unlock_irqrestore(&model->update_lock, flags);
+
+	kfree_rcu(old_params, rcu);
+	return 0;
+}
 
 // Initialize the scheduler-specific data when initializing the request queue
 static int adios_init_sched(struct request_queue *q, struct elevator_type *e) {
@@ -1569,6 +1776,227 @@ static void adios_exit_sched(struct elevator_queue *e) {
 	kfree(ad);
 }
 
+#define SYSFS_OPTYPE_DECL(name, optype) \
+static ssize_t adios_lat_model_##name##_show( \
+		struct elevator_queue *e, char *page) { \
+	struct adios_data *ad = e->elevator_data; \
+	struct latency_model *model = &ad->latency_model[optype]; \
+	struct latency_model_params *params; \
+	ssize_t len = 0; \
+	u64 base, slope; \
+	rcu_read_lock(); \
+	params = rcu_dereference(model->params); \
+	base = params->base; \
+	slope = params->slope; \
+	rcu_read_unlock(); \
+	len += sprintf(page,       "base : %llu ns\n", base); \
+	len += sprintf(page + len, "slope: %llu ns/KiB\n", slope); \
+	return len; \
+} \
+static ssize_t adios_lat_model_##name##_store( \
+		struct elevator_queue *e, const char *page, size_t count) { \
+	struct adios_data *ad = e->elevator_data; \
+	u64 base, slope; \
+	int ret; \
+	ret = sscanf(page, "%llu %llu", &base, &slope); \
+	if (ret != 2) \
+		return -EINVAL; \
+	ret = sideload_latency_model(ad, optype, base, slope); \
+	if (ret) \
+		return ret; \
+	return count; \
+} \
+static ssize_t adios_lat_target_##name##_show( \
+		struct elevator_queue *e, char *page) { \
+	struct adios_data *ad = e->elevator_data; \
+	return sprintf(page, "%llu\n", READ_ONCE(ad->latency_target[optype])); \
+} \
+static ssize_t adios_lat_target_##name##_store( \
+		struct elevator_queue *e, const char *page, size_t count) { \
+	struct adios_data *ad = e->elevator_data; \
+	u64 nsec; \
+	int ret; \
+	ret = kstrtou64(page, 10, &nsec); \
+	if (ret) \
+		return ret; \
+	ret = sideload_latency_model(ad, optype, 0, 0); \
+	if (ret) \
+		return ret; \
+	WRITE_ONCE(ad->latency_target[optype], nsec); \
+	return count; \
+} \
+static ssize_t adios_batch_limit_##name##_show( \
+		struct elevator_queue *e, char *page) { \
+	struct adios_data *ad = e->elevator_data; \
+	return sprintf(page, "%u\n", READ_ONCE(ad->batch_limit[optype])); \
+} \
+static ssize_t adios_batch_limit_##name##_store( \
+		struct elevator_queue *e, const char *page, size_t count) { \
+	struct adios_data *ad = e->elevator_data; \
+	u64 max_batch; \
+	int ret; \
+	ret = kstrtou64(page, 10, &max_batch); \
+	if (ret || max_batch == 0 || max_batch > U32_MAX) \
+		return -EINVAL; \
+	WRITE_ONCE(ad->batch_limit[optype], (u32)max_batch); \
+	return count; \
+}
+
+SYSFS_OPTYPE_DECL(read, ADIOS_READ);
+SYSFS_OPTYPE_DECL(write, ADIOS_WRITE);
+SYSFS_OPTYPE_DECL(discard, ADIOS_DISCARD);
+
+static ssize_t adios_batch_actual_max_show(
+		struct elevator_queue *e, char *page) {
+	struct adios_data *ad = e->elevator_data;
+	u32 total_count, read_count, write_count, discard_count;
+	unsigned long flags;
+
+	spin_lock_irqsave(&ad->bq_lock, flags);
+	total_count = ad->batch_actual_max_total;
+	read_count = ad->batch_actual_max_size[ADIOS_READ];
+	write_count = ad->batch_actual_max_size[ADIOS_WRITE];
+	discard_count = ad->batch_actual_max_size[ADIOS_DISCARD];
+	spin_unlock_irqrestore(&ad->bq_lock, flags);
+
+	return sprintf(page,
+		"Total  : %u\nDiscard: %u\nRead   : %u\nWrite  : %u\n",
+		total_count, discard_count, read_count, write_count);
+}
+
+#define SYSFS_ULL_DECL(field) \
+static ssize_t adios_##field##_show( \
+		struct elevator_queue *e, char *page) { \
+	struct adios_data *ad = e->elevator_data; \
+	return sprintf(page, "%llu\n", (u64)READ_ONCE(ad->field)); \
+} \
+static ssize_t adios_##field##_store( \
+		struct elevator_queue *e, const char *page, size_t count) { \
+	struct adios_data *ad = e->elevator_data; \
+	u64 val; \
+	int ret; \
+	ret = kstrtou64(page, 10, &val); \
+	if (ret) \
+		return -EINVAL; \
+	WRITE_ONCE(ad->field, val); \
+	return count; \
+}
+
+SYSFS_ULL_DECL(global_latency_window)
+SYSFS_ULL_DECL(compliance_flags)
+
+#define SYSFS_UINT_DECL(field, type, max_val) \
+static ssize_t adios_##field##_show( \
+		struct elevator_queue *e, char *page) { \
+	struct adios_data *ad = e->elevator_data; \
+	return sprintf(page, "%u\n", (u32)READ_ONCE(ad->field)); \
+} \
+static ssize_t adios_##field##_store( \
+		struct elevator_queue *e, const char *page, size_t count) { \
+	struct adios_data *ad = e->elevator_data; \
+	u64 val; \
+	int ret; \
+	ret = kstrtou64(page, 10, &val); \
+	if (ret || val > (u64)(max_val)) \
+		return -EINVAL; \
+	WRITE_ONCE(ad->field, (type)val); \
+	return count; \
+}
+
+SYSFS_UINT_DECL(bq_refill_below_ratio, u8, 100)
+SYSFS_UINT_DECL(lat_model_latency_limit, u32, 2ULL * NSEC_PER_SEC)
+SYSFS_UINT_DECL(batch_order, u8, !!ad->is_rotational)
+
+static ssize_t adios_read_priority_show(
+		struct elevator_queue *e, char *page) {
+	struct adios_data *ad = e->elevator_data;
+	return sprintf(page, "%d\n", READ_ONCE(ad->dl_prio[0]));
+}
+
+static ssize_t adios_read_priority_store(
+		struct elevator_queue *e, const char *page, size_t count) {
+	struct adios_data *ad = e->elevator_data;
+	unsigned long flags;
+	int prio;
+	int ret;
+
+	ret = kstrtoint(page, 10, &prio);
+	if (ret || prio < -20 || prio > 19)
+		return -EINVAL;
+
+	spin_lock_irqsave(&ad->lock, flags);
+	WRITE_ONCE(ad->dl_prio[0], prio);
+	ad->dl_bias = 0;
+	spin_unlock_irqrestore(&ad->lock, flags);
+
+	return count;
+}
+
+static ssize_t adios_reset_bq_stats_store(
+		struct elevator_queue *e, const char *page, size_t count) {
+	struct adios_data *ad = e->elevator_data;
+	unsigned long flags;
+	unsigned long val;
+	int ret;
+
+	ret = kstrtoul(page, 10, &val);
+	if (ret || val != 1)
+		return -EINVAL;
+
+	spin_lock_irqsave(&ad->bq_lock, flags);
+	for (u8 i = 0; i < ADIOS_OPTYPES; i++)
+		ad->batch_actual_max_size[i] = 0;
+	ad->batch_actual_max_total = 0;
+	spin_unlock_irqrestore(&ad->bq_lock, flags);
+
+	return count;
+}
+
+static ssize_t adios_reset_lat_model_store(
+		struct elevator_queue *e, const char *page, size_t count)
+{
+	struct adios_data *ad = e->elevator_data;
+	int ret;
+
+	/*
+	 * Differentiate between two modes based on input format:
+	 * 1. "1": Fully reset the model.
+	 * 2. "R_base R_slope W_base W_slope D_base D_slope": Load values.
+	 */
+	if (!strchr(page, ' ')) {
+		unsigned long val;
+
+		ret = kstrtoul(page, 10, &val);
+		if (ret || val != 1)
+			return -EINVAL;
+
+		for (u8 i = 0; i < ADIOS_OPTYPES; i++) {
+			ret = sideload_latency_model(ad, i, 0, 0);
+			if (ret)
+				return ret;
+		}
+	} else {
+		u64 params[3][2];
+
+		ret = sscanf(page, "%llu %llu %llu %llu %llu %llu",
+			&params[ADIOS_READ   ][0], &params[ADIOS_READ   ][1],
+			&params[ADIOS_WRITE  ][0], &params[ADIOS_WRITE  ][1],
+			&params[ADIOS_DISCARD][0], &params[ADIOS_DISCARD][1]);
+
+		if (ret != 6)
+			return -EINVAL;
+
+		for (u8 i = ADIOS_READ; i <= ADIOS_DISCARD; i++) {
+			ret = sideload_latency_model(ad, i,
+					params[i][0], params[i][1]);
+			if (ret)
+				return ret;
+		}
+	}
+
+	return count;
+}
+
 static ssize_t adios_version_show(struct elevator_queue *e, char *page)
 {
 	return sprintf(page, "%s\n", ADIOS_VERSION);
@@ -1580,17 +2008,89 @@ static ssize_t adios_fallback_count_show(struct elevator_queue *e, char *page)
 	return sprintf(page, "%lld\n", (long long)atomic64_read(&ad->fallback_count));
 }
 
-/* Fixed defaults for the first trial; no writable model/reset races. */
+#define SHRINK_THRESHOLD_ATTR_RW(name, model_field, type, min_value, max_value) \
+static ssize_t adios_shrink_##name##_store( \
+		struct elevator_queue *e, const char *page, size_t count) { \
+	struct adios_data *ad = e->elevator_data; \
+	u64 val; \
+	int ret; \
+	ret = kstrtou64(page, 10, &val); \
+	if (ret || val < (min_value) || val > (max_value)) \
+		return -EINVAL; \
+	for (u8 i = 0; i < ADIOS_OPTYPES; i++) { \
+		struct latency_model *model = &ad->latency_model[i]; \
+		unsigned long flags; \
+		spin_lock_irqsave(&model->update_lock, flags); \
+		model->model_field = (type)val; \
+		spin_unlock_irqrestore(&model->update_lock, flags); \
+	} \
+	return count; \
+} \
+static ssize_t adios_shrink_##name##_show( \
+		struct elevator_queue *e, char *page) { \
+	struct adios_data *ad = e->elevator_data; \
+	u32 val = 0; \
+	unsigned long flags; \
+	struct latency_model *model = &ad->latency_model[0]; \
+	spin_lock_irqsave(&model->update_lock, flags); \
+	val = model->model_field; \
+	spin_unlock_irqrestore(&model->update_lock, flags); \
+	return sprintf(page, "%u\n", val); \
+}
+
+SHRINK_THRESHOLD_ATTR_RW(at_kreqs,  lm_shrink_at_kreqs,  u32, 1, 100000)
+SHRINK_THRESHOLD_ATTR_RW(at_gbytes, lm_shrink_at_gbytes, u32, 1,   1000)
+SHRINK_THRESHOLD_ATTR_RW(resist,    lm_shrink_resist,    u8,  1,      3)
+
+#define AD_ATTR(name, show_func, store_func) \
+	__ATTR(name, 0644, show_func, store_func)
+#define AD_ATTR_RW(name) \
+	__ATTR(name, 0644, adios_##name##_show, adios_##name##_store)
+#define AD_ATTR_RO(name) \
+	__ATTR(name, 0444, adios_##name##_show, NULL)
+#define AD_ATTR_WO(name) \
+	__ATTR(name, 0200, NULL, adios_##name##_store)
+
 static struct elv_fs_entry adios_sched_attrs[] = {
-	__ATTR(adios_version, 0444, adios_version_show, NULL),
-	__ATTR(fallback_count, 0444, adios_fallback_count_show, NULL),
+	AD_ATTR_RO(batch_actual_max),
+	AD_ATTR_RW(bq_refill_below_ratio),
+	AD_ATTR_RW(global_latency_window),
+	AD_ATTR_RW(lat_model_latency_limit),
+	AD_ATTR_RW(batch_order),
+	AD_ATTR_RW(compliance_flags),
+
+	AD_ATTR_RW(batch_limit_read),
+	AD_ATTR_RW(batch_limit_write),
+	AD_ATTR_RW(batch_limit_discard),
+
+	AD_ATTR_RW(lat_model_read),
+	AD_ATTR_RW(lat_model_write),
+	AD_ATTR_RW(lat_model_discard),
+
+	AD_ATTR_RW(lat_target_read),
+	AD_ATTR_RW(lat_target_write),
+	AD_ATTR_RW(lat_target_discard),
+
+	AD_ATTR_RW(shrink_at_kreqs),
+	AD_ATTR_RW(shrink_at_gbytes),
+	AD_ATTR_RW(shrink_resist),
+
+	AD_ATTR_RW(read_priority),
+
+	AD_ATTR_WO(reset_bq_stats),
+	AD_ATTR_WO(reset_lat_model),
+	AD_ATTR(adios_version, adios_version_show, NULL),
+	AD_ATTR_RO(fallback_count),
+
 	__ATTR_NULL
 };
 
 // Define the ADIOS scheduler type
 static struct elevator_type mq_adios = {
 	.ops.mq = {
-		.allow_merge		= adios_allow_merge,
+		.request_merged		= adios_request_merged,
+		.requests_merged	= adios_merged_requests,
+		.bio_merge		= adios_bio_merge,
 		.started_request	= adios_started_request,
 		.requeue_request	= adios_requeue_request,
 		.insert_requests	= adios_insert_requests,

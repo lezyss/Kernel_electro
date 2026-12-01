@@ -16,13 +16,15 @@ def main():
     args = parser.parse_args()
     source = (ROOT / 'block/adios.c').read_text()
     for token in ('scoped_guard', 'guard(', 'timer_reduce(', 'timer_shutdown_sync(',
-                  'blk_mq_sched_try_merge(', 'blk_mq_sched_try_insert_merge(',
                   'shallow_depth', 'rq->io_start_time_ns', 'rq->start_time_ns'):
         assert token not in source, token
     assert '.uses_mq = true' in source and '.ops.mq = {' in source
-    assert '.allow_merge' in source and '.requeue_request' in source
+    assert '.bio_merge' in source and '.request_merged' in source and '.requests_merged' in source
+    assert '.requeue_request' in source
     assert 'q->nr_hw_queues != 1' in source
-    assert 'static ssize_t adios_' in source and '_store(' not in source
+    for attr in ('adios_version', 'fallback_count', 'global_latency_window',
+                 'read_priority', 'lat_model_read', 'reset_lat_model'):
+        assert attr in source, attr
     assert 'default n' in (ROOT / 'block/Kconfig.iosched').read_text().split('config MQ_IOSCHED_ADIOS', 1)[1].split('\nconfig ', 1)[0]
     assert 'CONFIG_MQ_IOSCHED_DEFAULT_ADIOS' in (ROOT / 'block/elevator.c').read_text()
     assert 'CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y' in (ROOT / 'arch/arm64/configs/vendor/xiaomi/miatoll_defconfig').read_text()

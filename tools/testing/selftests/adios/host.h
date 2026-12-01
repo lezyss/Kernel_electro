@@ -11,6 +11,8 @@
 #define __percpu
 #define __rcu
 #define NSEC_PER_MSEC 1000000ULL
+#define NSEC_PER_SEC 1000000000ULL
+#define U32_MAX ((u32)~0U)
 #define GFP_KERNEL 0
 #define GFP_ATOMIC 1
 #define SLAB_HWCACHE_ALIGN 0
@@ -36,7 +38,9 @@
 #define synchronize_rcu() do {} while (0)
 #define kfree_rcu(p,f) free(p)
 #define kfree(p) free(p)
+#define kzalloc(s,g) calloc(1,(s))
 #define lockdep_is_held(p) (*(p)!=0)
+#define lockdep_assert_held(p) assert(*(p)!=0)
 #define WARN_ON_ONCE(x) assert(!(x))
 #define pr_err(...) fprintf(stderr,__VA_ARGS__)
 struct rcu_head { int unused; };
@@ -47,6 +51,11 @@ static int locks, irq_depth;
 #define spin_unlock(p) do { assert(*(p)); *(p)=0; --locks; } while (0)
 #define spin_lock_irqsave(p,f) do { (f)=irq_depth++; spin_lock(p); } while (0)
 #define spin_unlock_irqrestore(p,f) do { spin_unlock(p); assert(irq_depth==(int)(f)+1); irq_depth=(f); } while (0)
+static inline int host_spin_trylock_irqsave(spinlock_t *p, unsigned long *f) {
+ if (*p) return 0;
+ *f = irq_depth++; *p = 1; ++locks; return 1;
+}
+#define spin_trylock_irqsave(p,f) host_spin_trylock_irqsave((p),&(f))
 #define local_irq_save(f) do { (f)=irq_depth++; } while (0)
 #define local_irq_restore(f) do { assert(irq_depth==(int)(f)+1); irq_depth=(f); } while (0)
 typedef int host_atomic_t;
@@ -68,6 +77,7 @@ static unsigned long jiffies;
 static u64 clock_ns=1000000000ULL;
 static u64 ktime_get_ns(void) { return clock_ns; }
 #define RQF_ELVPRIV (1U<<0)
+#define RQF_HASHED (1U<<1)
 #define REQ_OP_MASK 255U
 #define REQ_OP_READ 0U
 #define REQ_OP_WRITE 1U
@@ -77,13 +87,22 @@ static u64 ktime_get_ns(void) { return clock_ns; }
 #define REQ_FUA (1U<<9)
 #define REQ_PREFLUSH (1U<<10)
 typedef u64 sector_t;
+enum elv_merge { ELEVATOR_NO_MERGE, ELEVATOR_FRONT_MERGE, ELEVATOR_BACK_MERGE, ELEVATOR_DISCARD_MERGE };
 struct elevator_queue { void *elevator_data; int kobj; };
-struct request_queue { struct elevator_queue *elevator; unsigned nr_hw_queues, nr_requests; int node; };
+struct request;
+struct request_queue {
+ struct elevator_queue *elevator;
+ unsigned nr_hw_queues, nr_requests;
+ int node;
+ struct request *last_merge;
+ struct list_head rqhash;
+};
 struct blk_mq_hw_ctx { struct request_queue *queue; };
-struct bio { int unused; };
+struct bio { sector_t sector; unsigned bytes; unsigned cmd_flags; };
 struct elevator_type { int unused; };
 struct request {
  struct request_queue *q; struct list_head queuelist;
+ struct list_head hash;
  struct { void *priv[2]; } elv;
  unsigned cmd_flags, bytes, rq_flags; u64 pos;
 };
@@ -91,6 +110,25 @@ struct request {
 #define blk_rq_bytes(rq) ((rq)->bytes)
 #define blk_rq_sectors(rq) ((rq)->bytes/512)
 #define blk_queue_nonrot(q) 1
+static inline bool rq_mergeable(struct request *rq) {
+ return (rq->cmd_flags & REQ_OP_MASK) != REQ_OP_FLUSH &&
+        !(rq->cmd_flags & (REQ_PREFLUSH | REQ_FUA));
+}
+static void elv_rqhash_add(struct request_queue *q, struct request *rq) {
+ assert(!(rq->rq_flags & RQF_HASHED));
+ list_add_tail(&rq->hash, &q->rqhash);
+ rq->rq_flags |= RQF_HASHED;
+}
+static void elv_rqhash_del(struct request_queue *q, struct request *rq) {
+ (void)q;
+ if (rq->rq_flags & RQF_HASHED) {
+  list_del_init(&rq->hash);
+  rq->rq_flags &= ~RQF_HASHED;
+ }
+}
+static bool blk_mq_sched_try_merge(struct request_queue *q, struct bio *bio, struct request **free);
+static bool blk_mq_sched_try_insert_merge(struct request_queue *q, struct request *rq);
+static void blk_mq_free_request(struct request *rq);
 struct rb_root_cached { struct rb_root rb_root; struct rb_node *rb_leftmost; };
 #define RB_ROOT_CACHED (struct rb_root_cached){RB_ROOT,NULL}
 #define rb_first_cached(r) ((r)->rb_leftmost)
