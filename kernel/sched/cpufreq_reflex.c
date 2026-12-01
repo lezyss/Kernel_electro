@@ -51,6 +51,7 @@
 #include <linux/slab.h>
 #include <linux/tick.h>
 
+#include <trace/events/power.h>
 #include <uapi/linux/sched/types.h>
 
 /**************************************************************
@@ -214,7 +215,7 @@ static unsigned int rfx_capacity_ref_freq(struct cpufreq_policy *policy)
 	if (arch_scale_freq_invariant())
 		return policy->cpuinfo.max_freq;
 
-	return policy->cur + (policy->cur >> 2);
+	return policy->cur;
 }
 
 /* @floor is a speed floor in kHz; resolving clamps it to the limits. */
@@ -489,7 +490,9 @@ static void rfx_update_single_freq(struct update_util_data *hook, u64 time,
 		return;
 
 	if (rfx_pol->policy->fast_switch_enabled) {
-		cpufreq_driver_fast_switch(rfx_pol->policy, next_f);
+		next_f = cpufreq_driver_fast_switch(rfx_pol->policy, next_f);
+		if (next_f)
+			rfx_pol->policy->cur = next_f;
 	} else {
 		raw_spin_lock(&rfx_pol->update_lock);
 		rfx_deferred_update(rfx_pol);
@@ -539,10 +542,14 @@ rfx_update_shared(struct update_util_data *hook, u64 time, unsigned int flags)
 		if (!rfx_update_next_freq(rfx_pol, time, next_f))
 			goto unlock;
 
-		if (rfx_pol->policy->fast_switch_enabled)
-			cpufreq_driver_fast_switch(rfx_pol->policy, next_f);
-		else
+		if (rfx_pol->policy->fast_switch_enabled) {
+			next_f = cpufreq_driver_fast_switch(rfx_pol->policy,
+							    next_f);
+			if (next_f)
+				rfx_pol->policy->cur = next_f;
+		} else {
 			rfx_deferred_update(rfx_pol);
+		}
 	}
 unlock:
 	raw_spin_unlock(&rfx_pol->update_lock);
@@ -934,11 +941,23 @@ static void rfx_stop(struct cpufreq_policy *policy)
 static void rfx_limits(struct cpufreq_policy *policy)
 {
 	struct rfx_policy *rfx_pol = policy->governor_data;
+	unsigned long flags;
+	unsigned int ret;
+	int cpu;
 
 	if (!policy->fast_switch_enabled) {
 		mutex_lock(&rfx_pol->work_lock);
 		cpufreq_policy_apply_limits(policy);
 		mutex_unlock(&rfx_pol->work_lock);
+	} else {
+		raw_spin_lock_irqsave(&rfx_pol->update_lock, flags);
+		ret = cpufreq_policy_apply_limits_fast(policy);
+		if (ret && policy->cur != ret) {
+			policy->cur = ret;
+			for_each_cpu(cpu, policy->cpus)
+				trace_cpu_frequency(ret, cpu);
+		}
+		raw_spin_unlock_irqrestore(&rfx_pol->update_lock, flags);
 	}
 
 	/* cpuinfo.max_freq, which the cube-law floor scales, may move */
