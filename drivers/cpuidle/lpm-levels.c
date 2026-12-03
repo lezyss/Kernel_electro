@@ -464,7 +464,8 @@ static bool psci_enter_sleep(struct lpm_cpu *cpu, int idx, bool from_idle)
 		return 1;
 	}
 
-	if (from_idle && cpu->levels[idx].use_bc_timer) {
+	if (from_idle && !(cpu->drv->states[idx].flags & CPUIDLE_FLAG_TIMER_STOP) &&
+	    cpu->levels[idx].use_bc_timer) {
 		if (tick_broadcast_enter())
 			return success;
 	}
@@ -476,7 +477,8 @@ static bool psci_enter_sleep(struct lpm_cpu *cpu, int idx, bool from_idle)
 
 	success = !arm_cpuidle_suspend(state_id);
 
-	if (from_idle && cpu->levels[idx].use_bc_timer)
+	if (from_idle && !(cpu->drv->states[idx].flags & CPUIDLE_FLAG_TIMER_STOP) &&
+	    cpu->levels[idx].use_bc_timer)
 		tick_broadcast_exit();
 
 	return success;
@@ -499,7 +501,28 @@ static int lpm_cpuidle_select(struct cpuidle_driver *drv,
 static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 		struct cpuidle_driver *drv, int idx)
 {
-	wfi();
+	struct lpm_cpu *cpu = per_cpu(cpu_lpm, dev->cpu);
+	const struct cpumask *cpumask = get_cpu_mask(dev->cpu);
+	int64_t start_time, end_time;
+	bool success = true;
+
+	while (idx > 0 && !lpm_cpu_mode_allow(dev->cpu, idx, true))
+		idx--;
+
+	start_time = ktime_to_ns(ktime_get());
+	cpu_prepare(cpu, idx, true);
+	cluster_prepare(cpu->parent, cpumask, idx, true, start_time);
+
+	lpm_stats_cpu_enter(idx, start_time);
+
+	if (!need_resched())
+		success = psci_enter_sleep(cpu, idx, true);
+
+	end_time = ktime_to_ns(ktime_get());
+	lpm_stats_cpu_exit(idx, end_time, success);
+
+	cluster_unprepare(cpu->parent, cpumask, idx, true, end_time, success);
+	cpu_unprepare(cpu, idx, true);
 
 	return idx;
 }
@@ -611,7 +634,8 @@ static int cluster_cpuidle_register(struct lpm_cluster *cl)
 			snprintf(st->desc, CPUIDLE_DESC_LEN, "%s",
 					cpu_level->name);
 
-			if (cpu_level->pwr.local_timer_stop)
+			if (cpu_level->pwr.local_timer_stop ||
+			    cpu_level->use_bc_timer)
 				st->flags |= CPUIDLE_FLAG_TIMER_STOP;
 			st->exit_latency = cpu_level->pwr.exit_latency;
 			st->target_residency = cpu_level->pwr.min_residency;

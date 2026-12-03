@@ -392,11 +392,11 @@ static int parse_power_params(struct device_node *node,
 	if (ret)
 		goto fail;
 
-	return ret;
+	pwr->local_timer_stop = of_property_read_bool(node, "local-timer-stop");
+
+	return 0;
 fail:
 	pr_err("Failed to read key: %s node: %s\n", key, node->name);
-
-	pwr->local_timer_stop = of_property_read_bool(node, "local-timer-stop");
 
 	return ret;
 }
