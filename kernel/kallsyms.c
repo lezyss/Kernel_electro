@@ -594,6 +594,224 @@ static void s_stop(struct seq_file *m, void *p)
 
 #ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
 extern bool susfs_starts_with(const char *str, const char *prefix);
+
+static bool ksu_susfs_is_hidden_symbol(const char *name)
+{
+	static const char * const ksu_susfs_prefixes[] = {
+		"ksu_",
+		"__ksu_",
+		"susfs_",
+		"ksud",
+		"is_ksu_",
+		"is_manager_",
+		"escape_to_",
+		"setup_selinux",
+		"track_throne",
+		"on_post_fs_data",
+		"try_umount",
+		"kernelsu",
+		"__initcall__kmod_kernelsu",
+		"apply_kernelsu",
+		"handle_sepolicy",
+		"getenforce",
+		"setenforce",
+		"is_zygote",
+		"selinux_hide_",
+		"su_compat_",
+		"sulog_",
+		"kernel_adb_root_",
+		"kernel_umount_",
+		"shell_su_adb_only_",
+	};
+	static const char * const ksu_susfs_exact_syms[] = {
+		"__kcfi_typeid_allowed_for_su",
+		"__kcfi_typeid_always_allow",
+		"__kcfi_typeid_apply_kernelsu_rules",
+		"__kcfi_typeid_delayed_work_timer_fn",
+		"__kcfi_typeid_escape_to_root_for_adb_root",
+		"__kcfi_typeid_getenforce",
+		"__kcfi_typeid_is_ksu_domain",
+		"__kcfi_typeid_ksu_init_symbol_resolver",
+		"__kcfi_typeid_ksu_ksud_exit",
+		"__kcfi_typeid_ksu_ksud_init",
+		"__kcfi_typeid_ksu_persistent_allow_list",
+		"__kcfi_typeid_ksu_selinux_hide_drop_backup_if_unused",
+		"__kcfi_typeid_ksu_selinux_hide_exit",
+		"__kcfi_typeid_ksu_selinux_hide_handle_post_fs_data",
+		"__kcfi_typeid_ksu_selinux_hide_handle_second_stage",
+		"__kcfi_typeid_ksu_selinux_hide_init",
+		"__kcfi_typeid_ksu_throne_tracker_exit",
+		"__kcfi_typeid_ksu_throne_tracker_init",
+		"__kcfi_typeid_manager_or_root",
+		"__kcfi_typeid_noop_llseek",
+		"__kcfi_typeid_only_manager",
+		"__kcfi_typeid_only_root",
+		"__kcfi_typeid_require_load_policy_perm",
+		"__kcfi_typeid_setup_ksu_cred",
+		"__param_allow_shell",
+		"__param_block_modules",
+		"__param_force_feature",
+		"__param_norc",
+		"__param_preinit",
+		"__param_str_allow_shell",
+		"__param_str_block_modules",
+		"__param_str_force_feature",
+		"__param_str_norc",
+		"__param_str_preinit",
+		"add_rule",
+		"add_rule_raw",
+		"add_try_umount",
+		"add_type",
+		"add_type_rule",
+		"add_typeattribute",
+		"add_xperm_rule",
+		"add_xperm_rule_raw",
+		"allow_list",
+		"allow_list_count",
+		"allow_shell",
+		"allowed_for_su",
+		"allowlist_mutex",
+		"always_allow",
+		"anon_inode_mnt",
+		"anon_ksu_fops",
+		"anon_ksu_ioctl",
+		"anon_ksu_release",
+		"backup_sepolicy",
+		"block_modules",
+		"block_modules_param_ops",
+		"block_modules_param_set",
+		"cache_sid",
+		"cached_adbd_sid",
+		"cached_init_sid",
+		"cached_manager_apk_path",
+		"cached_su_sid",
+		"cached_zygote_sid",
+		"check_argv",
+		"check_block",
+		"copy_config_to_buf",
+		"default_non_root_profile",
+		"default_root_profile",
+		"disable_seccomp",
+		"do_check_safemode",
+		"do_disable_escape_to_root",
+		"do_get_allow_list",
+		"do_get_allow_list_common",
+		"do_get_app_profile",
+		"do_get_deny_list",
+		"do_get_feature",
+		"do_get_info",
+		"do_get_info_legacy",
+		"do_get_manager_appid",
+		"do_get_sulog_fd",
+		"do_get_wrapper_fd",
+		"do_grant_root",
+		"do_lookup_symbols",
+		"do_manage_mark",
+		"do_new_get_allow_list",
+		"do_new_get_allow_list_common",
+		"do_new_get_deny_list",
+		"do_nuke_ext4_sysfs",
+		"do_persistent_allow_list",
+		"do_report_event",
+		"do_set_app_profile",
+		"do_set_feature",
+		"do_set_init_pgrp",
+		"do_set_sepolicy",
+		"do_uid_granted_root",
+		"do_uid_should_umount",
+		"escape_with_root_profile",
+		"fake_cmdline_or_bootconfig",
+		"fake_status",
+		"fake_status_initialize_key",
+		"feature_handlers",
+		"feature_mutex",
+		"feature_names",
+		"filenametr_cmp",
+		"filenametr_hash",
+		"find_kernel_symbol_exact",
+		"find_kernel_symbol_exact_cb",
+		"fops_proxy",
+		"force_feature_param_ops",
+		"force_feature_param_set",
+		"forced_mask",
+		"forced_pending",
+		"forced_values",
+		"fsnotify_ops",
+		"g",
+		"g_watch",
+		"get_avtab_node",
+		"get_pkg_from_apk_dir_path",
+		"get_user_arg_ptr",
+		"initialize_fake_status",
+		"is_adbd",
+		"is_first_zygote",
+		"is_init",
+		"is_init_second_stage_not_executed",
+		"is_libadbroot_ok",
+		"is_selinux_setup",
+		"is_task_ksu_domain",
+		"is_uid_exist",
+		"kallsyms_on_each_match_symbol_fn",
+		"KERNEL_SU_RC",
+		"LH_SUS_PATH_LOOP",
+		"load_module_rc_once",
+		"lookup_symbol_variant_cb",
+		"manager_or_root",
+		"module_rc_buf",
+		"module_rc_len",
+		"module_rc_pos",
+		"mount_list",
+		"mount_list_lock",
+		"my_actor",
+		"my_uname",
+		"nuke_ext4_sysfs",
+		"on_boot_completed",
+		"on_module_mounted",
+		"only_manager",
+		"only_root",
+		"orig_read",
+		"orig_read_iter",
+		"priority_uid_filter_bitmap",
+		"put_perm_data",
+		"read_iter_proxy",
+		"read_proxy",
+		"require_load_policy_perm",
+		"reset_avc_cache",
+		"root_groups",
+		"sdcard_cleanup_dwork",
+		"sdcard_cleanup_scheduled",
+		"search_manager",
+		"set_type_state",
+		"setup_groups",
+		"setup_ksu_cred",
+		"setup_ld_preload",
+		"setup_mount_ns",
+		"sh_path",
+		"su_path",
+		"SUS_AVD_ALLOWED_HLIST",
+		"sus_path_uid_filter_bitmap",
+		"SUS_TYPE_HLIST",
+		"throne_tracker_mutex",
+		"volumedown_pressed_count",
+	};
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(ksu_susfs_prefixes); i++) {
+		if (susfs_starts_with(name, ksu_susfs_prefixes[i]))
+			return true;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(ksu_susfs_exact_syms); i++) {
+		const char *sym = ksu_susfs_exact_syms[i];
+		size_t len = strlen(sym);
+
+		if (!strncmp(name, sym, len) &&
+		    (name[len] == '\0' || name[len] == '.'))
+			return true;
+	}
+
+	return false;
+}
 #endif
 
 
@@ -623,28 +841,8 @@ static int s_show(struct seq_file *m, void *p)
 			   iter->type, iter->name);
 #else
 	{
-		if (susfs_starts_with(iter->name, "ksu_") ||
-			susfs_starts_with(iter->name, "__ksu_") ||
-			susfs_starts_with(iter->name, "susfs_") ||
-			susfs_starts_with(iter->name, "ksud") ||
-			susfs_starts_with(iter->name, "is_ksu_") ||
-			susfs_starts_with(iter->name, "is_manager_") ||
-			susfs_starts_with(iter->name, "escape_to_") ||
-			susfs_starts_with(iter->name, "setup_selinux") ||
-			susfs_starts_with(iter->name, "track_throne") ||
-			susfs_starts_with(iter->name, "on_post_fs_data") ||
-			susfs_starts_with(iter->name, "try_umount") ||
-			susfs_starts_with(iter->name, "kernelsu") ||
-			susfs_starts_with(iter->name, "__initcall__kmod_kernelsu") ||
-			susfs_starts_with(iter->name, "apply_kernelsu") ||
-			susfs_starts_with(iter->name, "handle_sepolicy") ||
-			susfs_starts_with(iter->name, "getenforce") ||
-			susfs_starts_with(iter->name, "setenforce") ||
-			susfs_starts_with(iter->name, "is_zygote"))
-		{
-
+		if (ksu_susfs_is_hidden_symbol(iter->name))
 			return 0;
-		}
 		seq_printf(m, "%pK %c %s\n", (void *)iter->value,
 			   iter->type, iter->name);
 	}

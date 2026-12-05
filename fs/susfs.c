@@ -2692,19 +2692,5 @@ void susfs_init(void) {
 /* No module exit is needed becuase it should never be a loadable kernel module */
 //void __init susfs_exit(void)
 
-/* Compat stubs for BakaSU main (post-2.4.0 susfs4ksu symbols) */
-void susfs_clear_current_proc_no_su(void) {}
-EXPORT_SYMBOL_GPL(susfs_clear_current_proc_no_su);
-
-void susfs_set_current_proc_no_su(void) {}
-EXPORT_SYMBOL_GPL(susfs_set_current_proc_no_su);
-
-bool susfs_is_current_proc_no_su(void) { return false; }
-EXPORT_SYMBOL_GPL(susfs_is_current_proc_no_su);
-
-void susfs_set_current_proc_umounted_for_zygote_next(void) {}
-EXPORT_SYMBOL_GPL(susfs_set_current_proc_umounted_for_zygote_next);
-
-
 bool susfs_ksu_selinux_hide_active(void) { return false; }
 EXPORT_SYMBOL_GPL(susfs_ksu_selinux_hide_active);
