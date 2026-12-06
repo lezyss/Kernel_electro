@@ -37,6 +37,7 @@
 #include <linux/sched/signal.h>
 #include <linux/sched/numa_balancing.h>
 #include <linux/sched/task.h>
+#include <linux/posix-timers.h>
 #include <linux/pagemap.h>
 #include <linux/perf_event.h>
 #include <linux/highmem.h>
@@ -1197,6 +1198,9 @@ no_thread_group:
 	tsk->exit_signal = SIGCHLD;
 
 #ifdef CONFIG_POSIX_TIMERS
+	spin_lock_irq(lock);
+	posix_cpu_timers_exit(tsk);
+	spin_unlock_irq(lock);
 	exit_itimers(sig);
 	flush_itimer_signals();
 #endif
