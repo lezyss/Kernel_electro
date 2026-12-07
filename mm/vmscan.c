@@ -2713,11 +2713,12 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
 	if (!sc->may_swap || nr_swap_pages < MIN_LRU_BATCH)
 		return 0;
 #ifdef CONFIG_OPLUS_MM_HACKS
-	/* Preserve the local swap reserve and direct-reclaim policy. */
+	/*
+	 * Preserve the local swap reserve; MGLRU balances anon/file via
+	 * refault feedback rather than clamping direct reclaim to 60.
+	 */
 	if (nr_swap_pages <= (total_swap_pages >> 6))
 		return 0;
-	if (!current_is_kswapd())
-		return direct_vm_swappiness;
 #endif
 	return mem_cgroup_swappiness(memcg);
 }

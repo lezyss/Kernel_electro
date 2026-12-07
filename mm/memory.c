@@ -2822,19 +2822,23 @@ int do_swap_page(struct vm_fault *vmf)
 			page = alloc_page_vma(GFP_HIGHUSER_MOVABLE, vma,
 							vmf->address);
 			if (page) {
+				void *shadow = lru_gen_enabled() ?
+					get_shadow_from_swap_cache(entry) : NULL;
+
 				__SetPageLocked(page);
 				__SetPageSwapBacked(page);
 				set_page_private(page, entry.val);
-				if (!lru_gen_enabled()) {
+				if (!lru_gen_enabled())
 					SetPageWorkingset(page);
-				} else {
-					void *shadow = get_shadow_from_swap_cache(entry);
-
-					if (shadow)
-						lru_gen_refault(page, shadow);
-				}
 				lru_cache_add_anon(page);
 				swap_readpage(page, true);
+				/*
+				 * Record MGLRU refault after swap_readpage() so
+				 * SetPageWorkingset() does not charge ZRAM
+				 * swap-in decompression to PSI memstall.
+				 */
+				if (shadow)
+					lru_gen_refault(page, shadow);
 			}
 		} else {
 			page = swapin_readahead(entry, GFP_HIGHUSER_MOVABLE,
