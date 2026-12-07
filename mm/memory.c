@@ -2745,6 +2745,9 @@ static void lru_gen_exit_fault(void)
  * We return with the mmap_sem locked or unlocked in the same cases
  * as does filemap_fault().
  */
+/* Wait for the slot to free up, or give up after a timeout. */
+static DECLARE_WAIT_QUEUE_HEAD(swapcache_wq);
+
 int do_swap_page(struct vm_fault *vmf)
 {
 	struct vm_area_struct *vma = vmf->vma;
@@ -2753,6 +2756,7 @@ int do_swap_page(struct vm_fault *vmf)
 	swp_entry_t entry;
 	struct swap_info_struct *si;
 	bool skip_swapcache = false;
+	bool need_clear_cache = false;
 	pte_t pte;
 	int locked;
 	int exclusive = 0;
@@ -2803,6 +2807,18 @@ int do_swap_page(struct vm_fault *vmf)
 
 	if (!page) {
 		if (skip_swapcache) {
+			/* Keep the slot from being reused until PTE validation. */
+			if (swapcache_prepare(entry)) {
+				DECLARE_WAITQUEUE(wait, current);
+
+				delayacct_clear_flag(DELAYACCT_PF_SWAPIN);
+				add_wait_queue(&swapcache_wq, &wait);
+				schedule_timeout_uninterruptible(1);
+				remove_wait_queue(&swapcache_wq, &wait);
+				goto out;
+			}
+			need_clear_cache = true;
+
 			page = alloc_page_vma(GFP_HIGHUSER_MOVABLE, vma,
 							vmf->address);
 			if (page) {
@@ -2964,6 +2980,11 @@ int do_swap_page(struct vm_fault *vmf)
 unlock:
 	pte_unmap_unlock(vmf->pte, vmf->ptl);
 out:
+	/* Drop the direct-swapin reservation after releasing the PTL. */
+	if (need_clear_cache) {
+		swapcache_clear(entry);
+		wake_up(&swapcache_wq);
+	}
 	return ret;
 out_nomap:
 	mem_cgroup_cancel_charge(page, memcg, false);
@@ -2975,6 +2996,11 @@ out_release:
 	if (page != swapcache && swapcache) {
 		unlock_page(swapcache);
 		put_page(swapcache);
+	}
+	/* Drop the direct-swapin reservation after releasing the PTL. */
+	if (need_clear_cache) {
+		swapcache_clear(entry);
+		wake_up(&swapcache_wq);
 	}
 	return ret;
 }
@@ -4041,20 +4067,21 @@ static int __handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
 int handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
 		unsigned int flags)
 {
+	/* If the fault handler drops the mmap_sem, vma may be freed */
+	struct mm_struct *mm = vma->vm_mm;
 	int ret;
 
 	__set_current_state(TASK_RUNNING);
-
-	count_vm_event(PGFAULT);
-	count_memcg_event_mm(vma->vm_mm, PGFAULT);
 
 	/* do counter updates before entering really critical section. */
 	check_sync_rss_stat(current);
 
 	if (!arch_vma_access_permitted(vma, flags & FAULT_FLAG_WRITE,
 					    flags & FAULT_FLAG_INSTRUCTION,
-					    flags & FAULT_FLAG_REMOTE))
-		return VM_FAULT_SIGSEGV;
+					    flags & FAULT_FLAG_REMOTE)) {
+		ret = VM_FAULT_SIGSEGV;
+		goto out;
+	}
 
 	/*
 	 * Enable the memcg OOM handling for faults triggered in user
@@ -4066,7 +4093,7 @@ int handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
 	lru_gen_enter_fault(vma);
 
 	if (unlikely(is_vm_hugetlb_page(vma)))
-		ret = hugetlb_fault(vma->vm_mm, vma, address, flags);
+		ret = hugetlb_fault(mm, vma, address, flags);
 	else
 		ret = __handle_mm_fault(vma, address, flags);
 
@@ -4082,6 +4109,12 @@ int handle_mm_fault(struct vm_area_struct *vma, unsigned long address,
 		 */
 		if (task_in_memcg_oom(current) && !(ret & VM_FAULT_OOM))
 			mem_cgroup_oom_synchronize(false);
+	}
+out:
+	/* Incomplete faults will be accounted upon completion. */
+	if (!(ret & VM_FAULT_RETRY)) {
+		count_vm_event(PGFAULT);
+		count_memcg_event_mm(mm, PGFAULT);
 	}
 
 	return ret;
