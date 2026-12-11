@@ -1840,6 +1840,8 @@ static __latent_entropy struct task_struct *copy_process(
 
 #ifdef CONFIG_PSI
 	p->psi_flags = 0;
+	p->in_memstall = 0;
+	p->sched_psi_wake_requeue = 0;
 #endif
 
 	task_io_accounting_init(&p->ioac);
