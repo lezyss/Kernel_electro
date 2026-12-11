@@ -147,7 +147,7 @@ class Toolchain(unittest.TestCase):
         nomount_input = inputs.split('      nomount_ref:', 1)[1]
         self.assertIn('        default: latest', nomount_input)
         self.assertIn("NOMOUNT_REF: ${{ inputs.nomount_ref || 'latest' }}", text)
-        self.assertIn("KSU_REF: ${{ inputs.ksu_ref || 'latest' }}", text)
+        self.assertIn("KSU_REF: ${{ inputs.ksu_ref || 'main' }}", text)
         build = (ROOT / 'scripts/ci/build-kernel.sh').read_text()
         self.assertIn('ENABLE_POLLY=${ENABLE_POLLY:-1}', build)
         self.assertIn('storage_default=1', build)

@@ -11,7 +11,7 @@ on:
       ksu_ref:
         description: KernelSU ref (latest, pinned, tag, branch, or SHA)
         type: string
-        default: latest
+        default: main
         required: false
       nomount_ref:
         description: NoMount ref (latest, pinned, tag, branch, or SHA)
@@ -43,7 +43,7 @@ jobs:
     env:
       HOST_LLVM_BIN: /usr/bin
       DEFCONFIG: ${{ inputs.defconfig || 'vendor/xiaomi/miatoll_defconfig' }}
-      KSU_REF: ${{ inputs.ksu_ref || 'latest' }}
+      KSU_REF: ${{ inputs.ksu_ref || 'main' }}
       NOMOUNT_REF: ${{ inputs.nomount_ref || 'latest' }}
       KBUILD_BUILD_USER: github-actions
       KBUILD_BUILD_HOST: kernel-ci
