@@ -6470,6 +6470,9 @@ static bool prepare_kswapd_sleep(pg_data_t *pgdat, int order, int classzone_idx)
 		return true;
 	}
 
+	if (!atomic_long_read(&kswapd_waiters))
+		return true;
+
 	return false;
 }
 
