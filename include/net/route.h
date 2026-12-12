@@ -233,8 +233,6 @@ struct in_ifaddr;
 void fib_add_ifaddr(struct in_ifaddr *);
 void fib_del_ifaddr(struct in_ifaddr *, struct in_ifaddr *);
 
-void fnhe_update_pmtu(struct fib_nh_exception *fnhe, u32 new, u32 orig);
-
 static inline void ip_rt_put(struct rtable *rt)
 {
 	/* dst_release() accepts a NULL parameter.

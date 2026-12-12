@@ -588,13 +588,9 @@ int ip_do_fragment(struct net *net, struct sock *sk, struct sk_buff *skb,
 	int err = 0;
 
 	/* for offloaded checksums cleanup checksum before fragmentation */
-	if (skb->ip_summed == CHECKSUM_PARTIAL) {
-		err = ip_check_csum_start(skb);
-		if (!err)
-			err = skb_checksum_help(skb);
-		if (err)
-			goto fail;
-	}
+	if (skb->ip_summed == CHECKSUM_PARTIAL &&
+	    (err = skb_checksum_help(skb)))
+		goto fail;
 
 	/*
 	 *	Point into the IP datagram header.
@@ -1439,8 +1435,7 @@ struct sk_buff *__ip_make_skb(struct sock *sk,
 		 * so icmphdr does not in skb linear region and can not get icmp_type
 		 * by icmp_hdr(skb)->type.
 		 */
-		if (sk->sk_type == SOCK_RAW &&
-		    !(fl4->flowi4_flags & FLOWI_FLAG_KNOWN_NH))
+		if (sk->sk_type == SOCK_RAW && !inet_sk(sk)->hdrincl)
 			icmp_type = fl4->fl4_icmp_type;
 		else
 			icmp_type = icmp_hdr(skb)->type;

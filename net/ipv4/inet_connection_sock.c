@@ -33,19 +33,17 @@ EXPORT_SYMBOL(inet_csk_timer_bug_msg);
 #endif
 
 #if IS_ENABLED(CONFIG_IPV6)
-/* match_sk*_wildcard == true:  IPV6_ADDR_ANY equals to any IPv6 addresses
- *				if IPv6 only, and any IPv4 addresses
- *				if not IPv6 only
- * match_sk*_wildcard == false: addresses must be exactly the same, i.e.
- *				IPV6_ADDR_ANY only equals to IPV6_ADDR_ANY,
- *				and 0.0.0.0 equals to 0.0.0.0 only
+/* match_wildcard == true:  IPV6_ADDR_ANY equals to any IPv6 addresses if IPv6
+ *                          only, and any IPv4 addresses if not IPv6 only
+ * match_wildcard == false: addresses must be exactly the same, i.e.
+ *                          IPV6_ADDR_ANY only equals to IPV6_ADDR_ANY,
+ *                          and 0.0.0.0 equals to 0.0.0.0 only
  */
 static bool ipv6_rcv_saddr_equal(const struct in6_addr *sk1_rcv_saddr6,
 				 const struct in6_addr *sk2_rcv_saddr6,
 				 __be32 sk1_rcv_saddr, __be32 sk2_rcv_saddr,
 				 bool sk1_ipv6only, bool sk2_ipv6only,
-				 bool match_sk1_wildcard,
-				 bool match_sk2_wildcard)
+				 bool match_wildcard)
 {
 	int addr_type = ipv6_addr_type(sk1_rcv_saddr6);
 	int addr_type2 = sk2_rcv_saddr6 ? ipv6_addr_type(sk2_rcv_saddr6) : IPV6_ADDR_MAPPED;
@@ -55,8 +53,8 @@ static bool ipv6_rcv_saddr_equal(const struct in6_addr *sk1_rcv_saddr6,
 		if (!sk2_ipv6only) {
 			if (sk1_rcv_saddr == sk2_rcv_saddr)
 				return true;
-			return (match_sk1_wildcard && !sk1_rcv_saddr) ||
-				(match_sk2_wildcard && !sk2_rcv_saddr);
+			if (!sk1_rcv_saddr || !sk2_rcv_saddr)
+				return match_wildcard;
 		}
 		return false;
 	}
@@ -64,11 +62,11 @@ static bool ipv6_rcv_saddr_equal(const struct in6_addr *sk1_rcv_saddr6,
 	if (addr_type == IPV6_ADDR_ANY && addr_type2 == IPV6_ADDR_ANY)
 		return true;
 
-	if (addr_type2 == IPV6_ADDR_ANY && match_sk2_wildcard &&
+	if (addr_type2 == IPV6_ADDR_ANY && match_wildcard &&
 	    !(sk2_ipv6only && addr_type == IPV6_ADDR_MAPPED))
 		return true;
 
-	if (addr_type == IPV6_ADDR_ANY && match_sk1_wildcard &&
+	if (addr_type == IPV6_ADDR_ANY && match_wildcard &&
 	    !(sk1_ipv6only && addr_type2 == IPV6_ADDR_MAPPED))
 		return true;
 
@@ -80,19 +78,18 @@ static bool ipv6_rcv_saddr_equal(const struct in6_addr *sk1_rcv_saddr6,
 }
 #endif
 
-/* match_sk*_wildcard == true:  0.0.0.0 equals to any IPv4 addresses
- * match_sk*_wildcard == false: addresses must be exactly the same, i.e.
- *				0.0.0.0 only equals to 0.0.0.0
+/* match_wildcard == true:  0.0.0.0 equals to any IPv4 addresses
+ * match_wildcard == false: addresses must be exactly the same, i.e.
+ *                          0.0.0.0 only equals to 0.0.0.0
  */
 static bool ipv4_rcv_saddr_equal(__be32 sk1_rcv_saddr, __be32 sk2_rcv_saddr,
-				 bool sk2_ipv6only, bool match_sk1_wildcard,
-				 bool match_sk2_wildcard)
+				 bool sk2_ipv6only, bool match_wildcard)
 {
 	if (!sk2_ipv6only) {
 		if (sk1_rcv_saddr == sk2_rcv_saddr)
 			return true;
-		return (match_sk1_wildcard && !sk1_rcv_saddr) ||
-			(match_sk2_wildcard && !sk2_rcv_saddr);
+		if (!sk1_rcv_saddr || !sk2_rcv_saddr)
+			return match_wildcard;
 	}
 	return false;
 }
@@ -108,12 +105,10 @@ bool inet_rcv_saddr_equal(const struct sock *sk, const struct sock *sk2,
 					    sk2->sk_rcv_saddr,
 					    ipv6_only_sock(sk),
 					    ipv6_only_sock(sk2),
-					    match_wildcard,
 					    match_wildcard);
 #endif
 	return ipv4_rcv_saddr_equal(sk->sk_rcv_saddr, sk2->sk_rcv_saddr,
-				    ipv6_only_sock(sk2), match_wildcard,
-				    match_wildcard);
+				    ipv6_only_sock(sk2), match_wildcard);
 }
 EXPORT_SYMBOL(inet_rcv_saddr_equal);
 
@@ -270,18 +265,13 @@ static inline int sk_reuseport_match(struct inet_bind_bucket *tb,
 		return 0;
 	if (!uid_eq(tb->fastuid, uid))
 		return 0;
-	/* We only need to check the fast_* fields if this tb was once marked
+	/* We only need to check the rcv_saddr if this tb was once marked
 	 * without fastreuseport and then was reset, as we can only know that
-	 * the socket they describe doesn't have any conflicts with the socks
-	 * on the owners list.
+	 * the fast_*rcv_saddr doesn't have any conflicts with the socks on the
+	 * owners list.
 	 */
 	if (tb->fastreuseport == FASTREUSEPORT_ANY)
 		return 1;
-	if (tb->fast_sk_family != sk->sk_family ||
-	    tb->fast_ipv6_only != ipv6_only_sock(sk) ||
-	    tb->fast_bound_dev_if != sk->sk_bound_dev_if ||
-	    tb->fast_sk_reuse != sk->sk_reuse)
-		return 0;
 #if IS_ENABLED(CONFIG_IPV6)
 	if (tb->fast_sk_family == AF_INET6)
 		return ipv6_rcv_saddr_equal(&tb->fast_v6_rcv_saddr,
@@ -289,10 +279,10 @@ static inline int sk_reuseport_match(struct inet_bind_bucket *tb,
 					    tb->fast_rcv_saddr,
 					    sk->sk_rcv_saddr,
 					    tb->fast_ipv6_only,
-					    ipv6_only_sock(sk), true, false);
+					    ipv6_only_sock(sk), true);
 #endif
 	return ipv4_rcv_saddr_equal(tb->fast_rcv_saddr, sk->sk_rcv_saddr,
-				    ipv6_only_sock(sk), true, false);
+				    ipv6_only_sock(sk), true);
 }
 
 void inet_csk_update_fastreuse(struct inet_bind_bucket *tb,
@@ -309,8 +299,6 @@ void inet_csk_update_fastreuse(struct inet_bind_bucket *tb,
 			tb->fast_rcv_saddr = sk->sk_rcv_saddr;
 			tb->fast_ipv6_only = ipv6_only_sock(sk);
 			tb->fast_sk_family = sk->sk_family;
-			tb->fast_sk_reuse = sk->sk_reuse;
-			tb->fast_bound_dev_if = sk->sk_bound_dev_if;
 #if IS_ENABLED(CONFIG_IPV6)
 			tb->fast_v6_rcv_saddr = sk->sk_v6_rcv_saddr;
 #endif
@@ -338,8 +326,6 @@ void inet_csk_update_fastreuse(struct inet_bind_bucket *tb,
 				tb->fast_rcv_saddr = sk->sk_rcv_saddr;
 				tb->fast_ipv6_only = ipv6_only_sock(sk);
 				tb->fast_sk_family = sk->sk_family;
-				tb->fast_sk_reuse = sk->sk_reuse;
-				tb->fast_bound_dev_if = sk->sk_bound_dev_if;
 #if IS_ENABLED(CONFIG_IPV6)
 				tb->fast_v6_rcv_saddr = sk->sk_v6_rcv_saddr;
 #endif

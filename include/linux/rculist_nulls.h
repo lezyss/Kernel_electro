@@ -70,27 +70,6 @@ static inline void hlist_nulls_del_rcu(struct hlist_nulls_node *n)
 }
 
 /**
- * hlist_nulls_replace_init_rcu - replace old entry by new one
- * @old: the element to be replaced
- * @new: the new element to insert
- *
- * The @old entry will be replaced with the @new entry atomically,
- * and @old will be re-initialized as unhashed.
- */
-static inline void hlist_nulls_replace_init_rcu(struct hlist_nulls_node *old,
-						struct hlist_nulls_node *new)
-{
-	struct hlist_nulls_node *next = old->next;
-
-	new->next = next;
-	WRITE_ONCE(new->pprev, old->pprev);
-	rcu_assign_pointer(*(struct hlist_nulls_node __rcu **)new->pprev, new);
-	if (!is_a_nulls(next))
-		WRITE_ONCE(new->next->pprev, &new->next);
-	WRITE_ONCE(old->pprev, NULL);
-}
-
-/**
  * hlist_nulls_add_head_rcu
  * @n: the element to add to the hash list.
  * @h: the list to add to.
