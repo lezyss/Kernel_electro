@@ -15,7 +15,6 @@
 
 #include <linux/netfilter/x_tables.h>
 #include <linux/netfilter/xt_CHECKSUM.h>
-#include <net/ip.h>
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Michael S. Tsirkin <mst@redhat.com>");
@@ -26,11 +25,8 @@ MODULE_ALIAS("ip6t_CHECKSUM");
 static unsigned int
 checksum_tg(struct sk_buff *skb, const struct xt_action_param *par)
 {
-	if (skb->ip_summed == CHECKSUM_PARTIAL) {
-		if (xt_family(par) == NFPROTO_IPV4 && ip_check_csum_start(skb))
-			return NF_DROP;
+	if (skb->ip_summed == CHECKSUM_PARTIAL)
 		skb_checksum_help(skb);
-	}
 
 	return XT_CONTINUE;
 }
