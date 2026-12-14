@@ -4013,16 +4013,28 @@ should_reclaim_retry(gfp_t gfp_mask, unsigned order,
 		unsigned long available;
 		unsigned long reclaimable;
 		unsigned long min_wmark = min_wmark_pages(zone);
+		unsigned int check_order = order;
 		bool wmark;
 
 		available = reclaimable = zone_reclaimable_pages(zone);
 		available += zone_page_state_snapshot(zone, NR_FREE_PAGES);
 
 		/*
+		 * For non-costly high-order allocations (e.g. order-2), do not
+		 * give up prematurely while reclaim is making progress and free
+		 * pages have not yet reached high + compact_gap(order).
+		 */
+		if (order > 0 && order <= PAGE_ALLOC_COSTLY_ORDER &&
+		    did_some_progress &&
+		    zone_page_state_snapshot(zone, NR_FREE_PAGES) <
+			high_wmark_pages(zone) + compact_gap(order))
+			check_order = 0;
+
+		/*
 		 * Would the allocation succeed if we reclaimed all
 		 * reclaimable pages?
 		 */
-		wmark = __zone_watermark_ok(zone, order, min_wmark,
+		wmark = __zone_watermark_ok(zone, check_order, min_wmark,
 				ac_classzone_idx(ac), alloc_flags, available);
 		trace_reclaim_retry_zone(z, order, reclaimable,
 				available, min_wmark, *no_progress_loops, wmark);
@@ -4062,6 +4074,9 @@ should_reclaim_retry(gfp_t gfp_mask, unsigned order,
 			return true;
 		}
 	}
+
+	if (order > 0 && unreserve_highatomic_pageblock(ac, true))
+		return true;
 
 	return false;
 }
@@ -7300,8 +7315,8 @@ static void __setup_per_zone_wmarks(void)
 
 		zone->watermark[WMARK_LOW]  = min_wmark_pages(zone) +
 					low + min;
-		zone->watermark[WMARK_HIGH] = min_wmark_pages(zone) +
-					low + min * 2;
+		zone->watermark[WMARK_HIGH] = zone->watermark[WMARK_LOW] +
+					max_t(u64, min, low);
 
 		spin_unlock_irqrestore(&zone->lock, flags);
 	}

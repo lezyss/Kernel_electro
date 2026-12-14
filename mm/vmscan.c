@@ -2709,18 +2709,56 @@ static int get_swappiness(struct lruvec *lruvec, struct scan_control *sc)
 {
 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
 	long nr_swap_pages = mem_cgroup_get_nr_swap_pages(memcg);
+	int swappiness;
 
 	if (!sc->may_swap || nr_swap_pages < MIN_LRU_BATCH)
 		return 0;
 #ifdef CONFIG_OPLUS_MM_HACKS
 	/*
-	 * Preserve the local swap reserve; MGLRU balances anon/file via
-	 * refault feedback rather than clamping direct reclaim to 60.
+	 * Preserve the local swap reserve before weighing anon vs file.
 	 */
 	if (nr_swap_pages <= (total_swap_pages >> 6))
 		return 0;
 #endif
-	return mem_cgroup_swappiness(memcg);
+	swappiness = mem_cgroup_swappiness(memcg);
+	if (!swappiness)
+		return 0;
+
+#ifdef CONFIG_OPLUS_MM_HACKS
+	{
+		struct pglist_data *pgdat = lruvec_pgdat(lruvec);
+		unsigned long anon = node_page_state(pgdat, NR_ACTIVE_ANON) +
+				     node_page_state(pgdat, NR_INACTIVE_ANON) +
+				     node_page_state(pgdat, NR_ISOLATED_ANON);
+		unsigned long file = node_page_state(pgdat, NR_ACTIVE_FILE) +
+				     node_page_state(pgdat, NR_INACTIVE_FILE);
+		unsigned long dirty = node_page_state(pgdat, NR_FILE_DIRTY) +
+				      node_page_state(pgdat, NR_WRITEBACK);
+		unsigned long clean = file > dirty ? (file - dirty) : 0;
+		unsigned long clean_kb = clean << (PAGE_SHIFT - 10);
+
+		if (sysctl_anon_min_kbytes &&
+		    (anon << (PAGE_SHIFT - 10)) < sysctl_anon_min_kbytes &&
+		    clean_kb > sysctl_clean_min_kbytes)
+			return 0;
+
+		if (!current_is_kswapd() && swappiness > direct_vm_swappiness)
+			swappiness = direct_vm_swappiness;
+
+		/*
+		 * When clean file cache exceeds clean_low_kbytes and outweighs
+		 * anon in RAM (e.g. multi-GB pagecache on ZRAM), bias MGLRU's
+		 * refault controller toward reclaiming cheap clean file pages.
+		 */
+		if (swappiness > 1 && clean_kb >= sysctl_clean_low_kbytes &&
+		    clean > anon) {
+			swappiness = max_t(int, 1,
+					   (int)div64_u64((u64)swappiness * anon,
+							  clean));
+		}
+	}
+#endif
+	return swappiness;
 }
 
 static int get_nr_gens(struct lruvec *lruvec, int type)
@@ -4673,7 +4711,6 @@ static long get_nr_to_scan(struct lruvec *lruvec, struct scan_control *sc, bool 
 	bool pace_aging[ANON_AND_FILE] = {};
 	bool aged = false;
 	bool can_evict = false;
-	bool ready_without_aging = false;
 	unsigned long born[ANON_AND_FILE] = {};
 	long nr_to_scan;
 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
@@ -4689,11 +4726,8 @@ static long get_nr_to_scan(struct lruvec *lruvec, struct scan_control *sc, bool 
 	*need_aging = false;
 	for (type = !can_swap; type < ANON_AND_FILE; type++) {
 		*need_aging |= type_need_aging[type];
-		if (min_seq[type] + MIN_NR_GENS <= max_seq[type]) {
+		if (min_seq[type] + MIN_NR_GENS <= max_seq[type])
 			can_evict = true;
-			if (!type_need_aging[type])
-				ready_without_aging = true;
-		}
 	}
 
 	/* adjust priority if memcg is offline or the target is met */
@@ -4715,9 +4749,9 @@ static long get_nr_to_scan(struct lruvec *lruvec, struct scan_control *sc, bool 
 	if (priority == DEF_PRIORITY)
 		goto done;
 
-	/* leave the work to lru_gen_age_node() unless a type is ready */
+	/* leave the work to lru_gen_age_node() when a generation is evictable */
 	if (current_is_kswapd())
-		return ready_without_aging ? nr_to_scan : 0;
+		return can_evict ? nr_to_scan : 0;
 
 	for (type = !can_swap; type < ANON_AND_FILE; type++) {
 		int gen = lru_gen_from_seq(max_seq[type]);

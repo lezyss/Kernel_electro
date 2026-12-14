@@ -112,8 +112,12 @@ def check_independent_windows(source):
     assert 'pace_aging[!type] = true;' in age_lruvec
     assert 'max_seq[!type] - min_seq[!type] + 1 < MAX_NR_GENS' in age_lruvec
     nr_to_scan = function_body(source, 'static long get_nr_to_scan(')
-    assert 'return ready_without_aging ? nr_to_scan : 0;' in nr_to_scan
+    assert 'return can_evict ? nr_to_scan : 0;' in nr_to_scan
     assert 'pace_aging[!type] = true;' in nr_to_scan
+    swappiness = function_body(source, 'static int get_swappiness(')
+    assert 'sysctl_anon_min_kbytes' in swappiness
+    assert 'direct_vm_swappiness' in swappiness
+    assert 'sysctl_clean_low_kbytes' in swappiness
 
 
 def main():
@@ -161,6 +165,15 @@ def main():
     assert 'get_shadow_from_swap_cache(entry)' in swap_fault
     assert 'lru_gen_refault(page, shadow)' in swap_fault
     assert 'SetPageWorkingset(page)' in swap_fault
+    page_alloc = (ROOT / 'mm/page_alloc.c').read_text()
+    reclaim_retry = function_body(page_alloc, 'should_reclaim_retry(')
+    assert 'check_order = 0;' in reclaim_retry
+    assert 'unreserve_highatomic_pageblock(ac, true)' in reclaim_retry
+    wmarks = function_body(page_alloc, 'static void __setup_per_zone_wmarks(')
+    assert 'max_t(u64, min, low)' in wmarks
+    sysctl_text = (ROOT / 'kernel/sysctl.c').read_text()
+    assert 'int vm_kcompressd = 24;' not in sysctl_text
+    assert 'int vm_kcompressd;' in sysctl_text
     print('Backport source guards: PASS')
 
 
