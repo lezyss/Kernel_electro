@@ -518,6 +518,9 @@ static unsigned long count_shadow_nodes(struct shrinker *shrinker,
 	nodes = list_lru_shrink_count(&shadow_nodes, sc);
 	local_irq_enable();
 
+	if (!nodes)
+		return 0;
+
 	/*
 	 * Approximate a reasonable limit for the radix tree nodes
 	 * containing shadow entries. We don't need to keep more

@@ -1870,6 +1870,8 @@ static void vmstat_shepherd(struct work_struct *w)
 		if (!work_busy(&dw->work) && need_update(cpu) &&
 		     !cpu_isolated(cpu))
 			queue_delayed_work_on(cpu, mm_percpu_wq, dw, 0);
+
+		cond_resched();
 	}
 	put_online_cpus();
 
