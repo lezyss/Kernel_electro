@@ -908,6 +908,23 @@ int f2fs_setattr(struct dentry *dentry, struct iattr *attr)
 	if (err)
 		return err;
 
+	if ((attr->ia_valid & ATTR_SIZE) && f2fs_is_pinned_file(inode)) {
+		/*
+		 * It may break segment-aligned fallocate recovery
+		 * mechanism, so do not allow larger size truncation.
+		 */
+		if (attr->ia_size > i_size_read(inode))
+			return -EINVAL;
+		/*
+		 * To prevent scattered pin block generation, we don't
+		 * allow smaller/equal size unaligned truncation for
+		 * pinned file.
+		 */
+		else if (!IS_ALIGNED(attr->ia_size,
+			F2FS_BLK_TO_BYTES(F2FS_I_SB(inode)->blocks_per_seg)))
+			return -EINVAL;
+	}
+
 	if (is_quota_modification(inode, attr)) {
 		err = dquot_initialize(inode);
 		if (err)
@@ -1631,9 +1648,10 @@ static int expand_inode_data(struct inode *inode, loff_t offset,
 	struct f2fs_map_blocks map = { .m_next_pgofs = NULL,
 			.m_next_extent = NULL, .m_seg_type = NO_CHECK_TYPE,
 			.m_may_create = true };
-	pgoff_t pg_end;
+	pgoff_t pg_start, pg_end;
 	loff_t new_size = i_size_read(inode);
 	loff_t off_end;
+	block_t expanded = 0;
 	int err;
 
 	err = inode_newsize_ok(inode, (len + offset));
@@ -1646,11 +1664,12 @@ static int expand_inode_data(struct inode *inode, loff_t offset,
 
 	f2fs_balance_fs(sbi, true);
 
+	pg_start = ((unsigned long long)offset) >> PAGE_SHIFT;
 	pg_end = ((unsigned long long)offset + len) >> PAGE_SHIFT;
 	off_end = (offset + len) & (PAGE_SIZE - 1);
 
-	map.m_lblk = ((unsigned long long)offset) >> PAGE_SHIFT;
-	map.m_len = pg_end - map.m_lblk;
+	map.m_lblk = pg_start;
+	map.m_len = pg_end - pg_start;
 	if (off_end)
 		map.m_len++;
 
@@ -1658,51 +1677,77 @@ static int expand_inode_data(struct inode *inode, loff_t offset,
 		return 0;
 
 	if (f2fs_is_pinned_file(inode)) {
-		block_t len = (map.m_len >> sbi->log_blocks_per_seg) <<
+		block_t len;
+
+		if (map.m_lblk % sbi->blocks_per_seg) {
+			pg_start = rounddown(map.m_lblk, sbi->blocks_per_seg);
+			map.m_lblk = pg_start;
+			map.m_len = pg_end - pg_start;
+			if (off_end)
+				map.m_len++;
+		}
+
+		len = (map.m_len >> sbi->log_blocks_per_seg) <<
 					sbi->log_blocks_per_seg;
-		block_t done = 0;
 
 		if (map.m_len % sbi->blocks_per_seg)
 			len += sbi->blocks_per_seg;
 
 		map.m_len = sbi->blocks_per_seg;
 next_alloc:
+		down_write(&sbi->pin_sem);
+
+		if (unlikely(is_sbi_flag_set(sbi, SBI_CP_DISABLED)) &&
+		    has_not_enough_free_secs(sbi, 0, 0)) {
+			up_write(&sbi->pin_sem);
+			err = -ENOSPC;
+			f2fs_warn(sbi,
+				"ino:%lu, start:%lu, end:%lu, need to trigger GC to "
+				"reclaim enough free segment when checkpoint is enabled",
+				inode->i_ino, pg_start, pg_end);
+			goto out_err;
+		}
+
 		if (has_not_enough_free_secs(sbi, 0,
 			GET_SEC_FROM_SEG(sbi, overprovision_segments(sbi)))) {
 			down_write(&sbi->gc_lock);
 			err = f2fs_gc(sbi, true, false, NULL_SEGNO);
-			if (err && err != -ENODATA && err != -EAGAIN)
+			if (err && err != -ENODATA && err != -EAGAIN) {
+				up_write(&sbi->pin_sem);
 				goto out_err;
+			}
 		}
 
-		down_write(&sbi->pin_sem);
 		map.m_seg_type = CURSEG_COLD_DATA_PINNED;
 
 		f2fs_lock_op(sbi);
-		f2fs_allocate_new_segments(sbi, CURSEG_COLD_DATA);
+		err = f2fs_allocate_new_segments(sbi, CURSEG_COLD_DATA, true);
 		f2fs_unlock_op(sbi);
+		if (err) {
+			up_write(&sbi->pin_sem);
+			goto out_err;
+		}
 
 		err = f2fs_map_blocks(inode, &map, 1, F2FS_GET_BLOCK_PRE_DIO);
 		up_write(&sbi->pin_sem);
 
-		done += map.m_len;
+		expanded += map.m_len;
 		len -= map.m_len;
 		map.m_lblk += map.m_len;
 		if (!err && len)
 			goto next_alloc;
-
-		map.m_len = done;
 	} else {
 		err = f2fs_map_blocks(inode, &map, 1, F2FS_GET_BLOCK_PRE_AIO);
+		expanded = map.m_len;
 	}
 out_err:
 	if (err) {
 		pgoff_t last_off;
 
-		if (!map.m_len)
+		if (!expanded)
 			return err;
 
-		last_off = map.m_lblk + map.m_len - 1;
+		last_off = pg_start + expanded - 1;
 
 		/* update new size to the failed position */
 		new_size = (last_off == pg_end) ? offset + len :
@@ -2816,8 +2861,6 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 	if (src == dst) {
 		if (pos_in == pos_out)
 			return 0;
-		if (pos_out > pos_in && pos_out < pos_in + len)
-			return -EINVAL;
 	}
 
 	inode_lock(src);
@@ -2837,6 +2880,8 @@ static int f2fs_move_file_range(struct file *file_in, loff_t pos_in,
 		goto out_unlock;
 	if (len == 0)
 		olen = len = src->i_size - pos_in;
+	if (src == dst && pos_out > pos_in && pos_out < pos_in + len)
+		goto out_unlock;
 	if (pos_in + len == src->i_size)
 		len = ALIGN(src->i_size, F2FS_BLKSIZE) - pos_in;
 	if (len == 0) {
@@ -3376,7 +3421,7 @@ static int f2fs_ioc_resize_fs(struct file *filp, unsigned long arg)
 			   sizeof(block_count)))
 		return -EFAULT;
 
-	return f2fs_resize_fs(sbi, block_count);
+	return f2fs_resize_fs(filp, block_count);
 }
 
 static int f2fs_ioc_enable_verity(struct file *filp, unsigned long arg)
