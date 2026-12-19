@@ -59,13 +59,14 @@ static void victim_swap(void *lhs_ptr, void *rhs_ptr, int size)
 
 static unsigned long get_total_mm_pages(struct mm_struct *mm)
 {
-	unsigned long pages = 0;
-	int i;
-
-	for (i = 0; i < NR_MM_COUNTERS; i++)
-		pages += get_mm_counter(mm, i);
-
-	return pages;
+	/*
+	 * Count only what a kill can give back. File pages stay in the page
+	 * cache and shmem is page cache too, so the kernel can free both
+	 * without killing anything. Swap entries do count: on Android they
+	 * live in zram, which is still RAM.
+	 */
+	return get_mm_counter(mm, MM_ANONPAGES) +
+	       get_mm_counter(mm, MM_SWAPENTS);
 }
 
 static unsigned long find_victims(int *vindex)
