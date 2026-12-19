@@ -263,9 +263,9 @@ static void rmnet_dellink(struct net_device *dev, struct list_head *head)
 	ep = rmnet_get_endpoint(port, mux_id);
 	if (ep) {
 		hlist_del_init_rcu(&ep->hlnode);
+		synchronize_rcu();
 		rmnet_unregister_bridge(dev, port);
 		rmnet_vnd_dellink(mux_id, port, ep);
-		synchronize_rcu();
 		kfree(ep);
 	}
 
@@ -496,11 +496,13 @@ struct rtnl_link_ops rmnet_link_ops __read_mostly = {
 	.fill_info	= rmnet_fill_info,
 };
 
-/* Needs either rcu_read_lock() or rtnl lock */
+/* Needs either rcu_read_lock() (or any RCU flavor) or rtnl lock */
 struct rmnet_port *rmnet_get_port(struct net_device *real_dev)
 {
 	if (rmnet_is_real_dev_registered(real_dev))
-		return rcu_dereference_rtnl(real_dev->rx_handler_data);
+		return rcu_dereference_check(real_dev->rx_handler_data,
+					     lockdep_rtnl_is_held() ||
+					     rcu_read_lock_any_held());
 	else
 		return NULL;
 }
@@ -584,8 +586,9 @@ EXPORT_SYMBOL(rmnet_get_qmi_pt);
 void *rmnet_get_qos_pt(struct net_device *dev)
 {
 	if (dev)
-		return rcu_dereference(
-			((struct rmnet_priv *)netdev_priv(dev))->qos_info);
+		return rcu_dereference_check(
+			((struct rmnet_priv *)netdev_priv(dev))->qos_info,
+			lockdep_rtnl_is_held() || rcu_read_lock_any_held());
 
 	return NULL;
 }
