@@ -584,7 +584,7 @@ unsigned int a6xx_preemption_post_ibsubmit(struct adreno_device *adreno_dev,
 	unsigned int *cmds)
 {
 	unsigned int *cmds_orig = cmds;
-	struct adreno_ringbuffer *rb = adreno_dev->cur_rb;
+	struct adreno_ringbuffer *rb = READ_ONCE(adreno_dev->cur_rb);
 
 	if (rb) {
 		uint64_t dest = PREEMPT_SCRATCH_ADDR(adreno_dev, rb->id);
