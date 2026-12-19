@@ -1242,6 +1242,8 @@ static void __spi_pump_messages(struct spi_controller *ctlr, bool in_kthread)
 			dev_err(&ctlr->dev, "Failed to power device: %d\n",
 				ret);
 			mutex_unlock(&ctlr->io_mutex);
+			ctlr->cur_msg->status = ret;
+			spi_finalize_current_message(ctlr);
 			return;
 		}
 	}

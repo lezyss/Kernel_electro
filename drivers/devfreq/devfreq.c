@@ -518,7 +518,9 @@ static void devfreq_dev_release(struct device *dev)
 		devfreq->profile->exit(devfreq->dev.parent);
 
 	mutex_destroy(&devfreq->lock);
+	lockdep_unregister_key(&devfreq->lock_key);
 	mutex_destroy(&devfreq->event_lock);
+	lockdep_unregister_key(&devfreq->event_lock_key);
 	srcu_cleanup_notifier_head(&devfreq->transition_notifier_list);
 	kfree(devfreq);
 }
@@ -562,7 +564,11 @@ struct devfreq *devfreq_add_device(struct device *dev,
 	}
 
 	mutex_init(&devfreq->lock);
+	lockdep_register_key(&devfreq->lock_key);
+	lockdep_set_class(&devfreq->lock, &devfreq->lock_key);
 	mutex_init(&devfreq->event_lock);
+	lockdep_register_key(&devfreq->event_lock_key);
+	lockdep_set_class(&devfreq->event_lock, &devfreq->event_lock_key);
 	mutex_lock(&devfreq->lock);
 	devfreq->dev.parent = dev;
 	devfreq->dev.class = devfreq_class;
@@ -633,9 +639,15 @@ err_init:
 	mutex_unlock(&devfreq_list_lock);
 
 	device_unregister(&devfreq->dev);
+	devfreq = NULL;
 err_dev:
-	if (devfreq)
+	if (devfreq) {
+		mutex_destroy(&devfreq->lock);
+		lockdep_unregister_key(&devfreq->lock_key);
+		mutex_destroy(&devfreq->event_lock);
+		lockdep_unregister_key(&devfreq->event_lock_key);
 		kfree(devfreq);
+	}
 err_out:
 	return ERR_PTR(err);
 }

@@ -3225,14 +3225,14 @@ static int msm_geni_serial_probe(struct platform_device *pdev)
 
 	wrapper_ph_node = of_parse_phandle(pdev->dev.of_node,
 					"qcom,wrapper-core", 0);
-	if (IS_ERR_OR_NULL(wrapper_ph_node)) {
-		ret = PTR_ERR(wrapper_ph_node);
+	if (!wrapper_ph_node) {
+		ret = -ENODEV;
 		goto exit_geni_serial_probe;
 	}
 	wrapper_pdev = of_find_device_by_node(wrapper_ph_node);
 	of_node_put(wrapper_ph_node);
-	if (IS_ERR_OR_NULL(wrapper_pdev)) {
-		ret = PTR_ERR(wrapper_pdev);
+	if (!wrapper_pdev) {
+		ret = -ENODEV;
 		goto exit_geni_serial_probe;
 	}
 	dev_port->wrapper_dev = &wrapper_pdev->dev;
@@ -3357,12 +3357,12 @@ static int msm_geni_serial_probe(struct platform_device *pdev)
 	init_completion(&dev_port->m_cmd_timeout);
 	init_completion(&dev_port->s_cmd_timeout);
 
-	uport->irq = platform_get_irq(pdev, 0);
-	if (uport->irq < 0) {
-		ret = uport->irq;
+	ret = platform_get_irq(pdev, 0);
+	if (ret < 0) {
 		dev_err(&pdev->dev, "Failed to get IRQ %d\n", ret);
 		goto exit_geni_serial_probe;
 	}
+	uport->irq = ret;
 
 	dev_port->name = devm_kasprintf(uport->dev, GFP_KERNEL,
 					"msm_serial_geni%d", uport->line);
@@ -3448,7 +3448,9 @@ static int msm_geni_serial_probe(struct platform_device *pdev)
 	return 0;
 
 exit_geni_serial_probe:
-	IPC_LOG_MSG(dev_port->ipc_log_misc, "%s: ret:%d\n", __func__, ret);
+	if (!IS_ERR_OR_NULL(dev_port))
+		IPC_LOG_MSG(dev_port->ipc_log_misc, "%s: ret:%d\n",
+			    __func__, ret);
 	return ret;
 }
 

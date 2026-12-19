@@ -139,7 +139,9 @@ struct devfreq {
 	struct list_head node;
 
 	struct mutex lock;
+	struct lock_class_key lock_key;
 	struct mutex event_lock;
+	struct lock_class_key event_lock_key;
 	struct device dev;
 	struct devfreq_dev_profile *profile;
 	const struct devfreq_governor *governor;

@@ -738,6 +738,13 @@ static int clk_rcg2_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
 	if (!rcg->mnd_width)
 		return 0;
 
+	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + rcg->cfg_off + CFG_REG,
+							&old_cfg);
+
+	/* Duty-cycle cannot be modified if MND divider is in bypass mode. */
+	if (!(old_cfg & CFG_MODE_MASK))
+		return -EINVAL;
+
 	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + rcg->cfg_off +
 				N_REG, &notn_m_val);
 
@@ -766,9 +773,7 @@ static int clk_rcg2_set_duty_cycle(struct clk_hw *hw, struct clk_duty *duty)
 	if (ret)
 		return ret;
 
-	/* Read back the old configuration */
-	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + rcg->cfg_off + CFG_REG,
-							&old_cfg);
+	/* Update config */
 	return update_config(rcg, old_cfg);
 }
 
