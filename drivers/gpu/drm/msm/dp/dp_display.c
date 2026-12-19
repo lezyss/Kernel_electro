@@ -1750,10 +1750,10 @@ static int dp_display_post_enable(struct dp_display *dp_display, void *panel)
 
 	cancel_delayed_work_sync(&dp->hdcp_cb_work);
 	queue_delayed_work(dp->wq, &dp->hdcp_cb_work, HZ);
-end:
-	dp->aux->state |= DP_STATE_CTRL_POWERED_ON;
 
+	dp->aux->state |= DP_STATE_CTRL_POWERED_ON;
 	complete_all(&dp->notification_comp);
+end:
 	mutex_unlock(&dp->session_lock);
 	return 0;
 }

@@ -337,8 +337,10 @@ static int msm_drm_uninit(struct device *dev)
 	flush_workqueue(priv->wq);
 	destroy_workqueue(priv->wq);
 
-	if (kms && kms->funcs)
+	if (kms && kms->funcs) {
 		kms->funcs->destroy(kms);
+		priv->kms = NULL;
+	}
 
 	if (gpu) {
 		mutex_lock(&ddev->struct_mutex);
@@ -1125,9 +1127,14 @@ static int msm_disable_all_modes(
 static void msm_lastclose(struct drm_device *dev)
 {
 	struct msm_drm_private *priv = dev->dev_private;
-	struct msm_kms *kms = priv->kms;
+	struct msm_kms *kms;
 	struct drm_modeset_acquire_ctx ctx;
 	int i, rc;
+
+	if (!priv || !priv->kms)
+		return;
+
+	kms = priv->kms;
 
 	/* check for splash status before triggering cleanup
 	 * if we end up here with splash status ON i.e before first

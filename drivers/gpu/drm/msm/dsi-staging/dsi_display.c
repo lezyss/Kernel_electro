@@ -5419,7 +5419,7 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 	const char *disp_active = "qcom,dsi-display-active";
 	int i, count, rc = 0, index;
 	bool firm_req = false;
-	struct dsi_display_boot_param *boot_disp;
+	struct dsi_display_boot_param *boot_disp = NULL;
 
 	if (!pdev || !pdev->dev.of_node) {
 		pr_err("pdev not found\n");
@@ -5498,6 +5498,11 @@ int dsi_display_dev_probe(struct platform_device *pdev)
 
 	return 0;
 end:
+	if (boot_disp) {
+		boot_disp->disp = NULL;
+		boot_disp->node = NULL;
+	}
+
 	if (display)
 		devm_kfree(&pdev->dev, display);
 
@@ -5506,7 +5511,7 @@ end:
 
 int dsi_display_dev_remove(struct platform_device *pdev)
 {
-	int rc = 0;
+	int i, rc = 0;
 	struct dsi_display *display;
 
 	if (!pdev) {
@@ -5524,6 +5529,11 @@ int dsi_display_dev_remove(struct platform_device *pdev)
 	of_node_put(display->disp_node);
 
 	(void)_dsi_display_dev_deinit(display);
+
+	for (i = 0; i < MAX_DSI_ACTIVE_DISPLAY; i++) {
+		boot_displays[i].disp = NULL;
+		boot_displays[i].node = NULL;
+	}
 
 	platform_set_drvdata(pdev, NULL);
 	devm_kfree(&pdev->dev, display);
@@ -6412,8 +6422,10 @@ exit:
 	rc = 0;
 
 error:
-	if (rc)
+	if (rc) {
 		kfree(display->modes);
+		display->modes = NULL;
+	}
 
 	mutex_unlock(&display->display_lock);
 	return rc;

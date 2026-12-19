@@ -69,6 +69,7 @@
 #define DEFAULT_PANEL_MAX_V_PREFILL	108
 
 static struct sde_rsc_priv *rsc_prv_list[MAX_RSC_COUNT];
+static struct lock_class_key sde_rsc_phandle_lock_key;
 
 /**
  * sde_rsc_client_create() - create the client for sde rsc.
@@ -1845,6 +1846,13 @@ static int sde_rsc_probe(struct platform_device *pdev)
 		pr_err("sde rsc:power resource init failed ret:%d\n", ret);
 		goto sde_rsc_fail;
 	}
+
+	/*
+	 * The RSC private power handle is a different lock instance from the
+	 * display's. It is only taken under rsc->client_lock here, never while
+	 * the display handle is held, so give it a separate lockdep class.
+	 */
+	lockdep_set_class(&rsc->phandle.phandle_lock, &sde_rsc_phandle_lock_key);
 
 	rsc->pclient = sde_power_client_create(&rsc->phandle, "rsc");
 	if (IS_ERR_OR_NULL(rsc->pclient)) {
