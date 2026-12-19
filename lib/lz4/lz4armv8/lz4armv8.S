@@ -176,14 +176,17 @@
 9:	 cmp	offset , #32
 	b.hs	13f
 
-10:  ldr	q1, [copy_from_ptr]
+10:	/* Permtable only has entries for offsets 0..15. */
+	cmp	offset, #16
+	b.hs	.Lcopy_direct_\@
+	ldr	q1, [copy_from_ptr]
 	add	tmp, permtable_addr, offset, lsl #5
 	ldp	q2, q3, [tmp]
 	tbl	v0.16b, {v1.16b}, v2.16b
 	tbl	v1.16b, {v1.16b}, v3.16b
-	cmp     offset , #16
-	b.lo    11f
-	ldp     q0, q1, [copy_from_ptr]
+	b	11f
+.Lcopy_direct_\@:
+	ldp	q0, q1, [copy_from_ptr]
 
 11:	 ldrb	w_tmp, [cplen_table_addr, offset]
 	stp	q0, q1, [copy_to_ptr]

@@ -766,6 +766,9 @@ int rhashtable_walk_start(struct rhashtable_iter *iter)
 
 	if (!iter->walker.tbl) {
 		iter->walker.tbl = rht_dereference_rcu(ht->tbl, ht);
+		iter->slot = 0;
+		iter->skip = 0;
+		iter->p = NULL;
 		return -EAGAIN;
 	}
 

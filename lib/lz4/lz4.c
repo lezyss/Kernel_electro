@@ -468,6 +468,18 @@ void LZ4_wildCopy8(void* dstPtr, const void* srcPtr, void* dstEnd)
     do { LZ4_memcpy(d,s,8); d+=8; s+=8; } while (d<e);
 }
 
+/* customized variant of memcpy, which can overwrite up to 16 bytes beyond dstEnd,
+ * for non-overlapping buffers */
+LZ4_FORCE_INLINE
+void LZ4_wildCopy16(void* dstPtr, const void* srcPtr, void* dstEnd)
+{
+    BYTE* d = (BYTE*)dstPtr;
+    const BYTE* s = (const BYTE*)srcPtr;
+    BYTE* const e = (BYTE*)dstEnd;
+
+    do { LZ4_memcpy(d,s,16); d+=16; s+=16; } while (d<e);
+}
+
 static const unsigned inc32table[8] = {0, 1, 2,  1,  0,  4, 4, 4};
 static const int      dec64table[8] = {0, 0, 0, -1, -4,  1, 2, 3};
 
@@ -2360,7 +2372,14 @@ __LZ4_decompress_generic(
             }
             /* match starting within external dictionary */
             if ((dict==usingExtDict) && (match < lowPrefix)) {
+                size_t const inDict = (size_t)(lowPrefix - match);
                 assert(dictEnd != NULL);
+                if (ml + 16 <= inDict) {
+                    /* match within dictionary, followed by 16 more bytes of dictionary : wild copy */
+                    LZ4_wildCopy16(op, dictEnd - inDict, op + ml);
+                    op += ml;
+                    continue;
+                }
                 op = LZ4_copyExtDictMatch(op, match, ml, lowPrefix, dictEnd);
                 continue;
             }
