@@ -1123,6 +1123,10 @@ void hci_conn_del_sysfs(struct hci_conn *conn);
 
 #define SET_HCIDEV_DEV(hdev, pdev) ((hdev)->dev.parent = (pdev))
 
+#define read_key_size_capable(dev) \
+	(((dev)->commands[20] & 0x10) && \
+	 !test_bit(HCI_QUIRK_BROKEN_READ_ENC_KEY_SIZE, &(dev)->quirks))
+
 /* ----- LMP capabilities ----- */
 #define lmp_encrypt_capable(dev)   ((dev)->features[0][0] & LMP_ENCRYPT)
 #define lmp_rswitch_capable(dev)   ((dev)->features[0][0] & LMP_RSWITCH)
