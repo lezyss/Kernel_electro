@@ -152,9 +152,9 @@ static void _a6xx_preemption_done(struct adreno_device *adreno_dev)
 		status);
 
 	/* Clean up all the bits */
-	adreno_dev->prev_rb = adreno_dev->cur_rb;
-	adreno_dev->cur_rb = adreno_dev->next_rb;
-	adreno_dev->next_rb = NULL;
+	WRITE_ONCE(adreno_dev->prev_rb, READ_ONCE(adreno_dev->cur_rb));
+	WRITE_ONCE(adreno_dev->cur_rb, READ_ONCE(adreno_dev->next_rb));
+	WRITE_ONCE(adreno_dev->next_rb, NULL);
 
 	/* Update the wptr for the new command queue */
 	_update_wptr(adreno_dev, true);
