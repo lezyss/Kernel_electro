@@ -711,6 +711,9 @@ unsigned long shmem_partial_swap_usage(struct address_space *mapping,
 		if (radix_tree_exceptional_entry(page))
 			swapped++;
 
+		if (iter.index >= end - 1)
+			break;
+
 		if (need_resched()) {
 			slot = radix_tree_iter_resume(slot, &iter);
 			cond_resched_rcu();
