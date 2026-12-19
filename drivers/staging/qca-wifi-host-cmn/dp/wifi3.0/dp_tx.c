@@ -2686,6 +2686,7 @@ void dp_tx_reinject_handler(struct dp_tx_desc_s *tx_desc, uint8_t *status)
 
 	if (qdf_unlikely(vdev->mesh_vdev)) {
 		DP_TX_FREE_SINGLE_BUF(vdev->pdev->soc, tx_desc->nbuf);
+		goto release_desc;
 	} else {
 		TAILQ_FOREACH(peer, &vdev->peer_list, peer_list_elem) {
 			if ((peer->peer_ids[0] != HTT_INVALID_PEER) &&
@@ -2702,7 +2703,7 @@ void dp_tx_reinject_handler(struct dp_tx_desc_s *tx_desc, uint8_t *status)
 				  ((is_mcast && peer->wds_ecm.wds_tx_mcast_4addr) ||
 				   (is_ucast && peer->wds_ecm.wds_tx_ucast_4addr))))) {
 #else
-			((peer->bss_peer &&
+			((peer->bss_peer && vdev->osif_proxy_arp &&
 			  !(vdev->osif_proxy_arp(vdev->osif_vdev, nbuf))) ||
 				 peer->nawds_enabled)) {
 #endif
@@ -2752,6 +2753,8 @@ void dp_tx_reinject_handler(struct dp_tx_desc_s *tx_desc, uint8_t *status)
 		}
 	}
 
+	qdf_nbuf_unmap_nbytes_single(soc->osdev, nbuf, QDF_DMA_TO_DEVICE,
+				     nbuf->len);
 	if (vdev->nawds_enabled) {
 		peer_id = DP_INVALID_PEER;
 
@@ -2772,6 +2775,7 @@ void dp_tx_reinject_handler(struct dp_tx_desc_s *tx_desc, uint8_t *status)
 	} else
 		qdf_nbuf_free(nbuf);
 
+release_desc:
 	dp_tx_desc_release(tx_desc, tx_desc->pool_id);
 }
 
