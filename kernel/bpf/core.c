@@ -1855,10 +1855,12 @@ bool bpf_prog_array_compatible(struct bpf_array *array,
 		 * compatibility.
 		 */
 		array->aux->owner.type  = fp->type;
+		array->aux->owner.expected_attach_type = fp->expected_attach_type;
 		array->aux->owner.jited = fp->jited;
 		ret = true;
 	} else {
 		ret = array->aux->owner.type  == fp->type &&
+		      array->aux->owner.expected_attach_type == fp->expected_attach_type &&
 		      array->aux->owner.jited == fp->jited;
 	}
 	spin_unlock(&array->aux->owner.lock);
