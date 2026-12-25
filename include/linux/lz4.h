@@ -9,7 +9,7 @@
 #define LZ4HC_MEM_COMPRESS sizeof(LZ4_streamHC_t)
 #define LZ4HC_MIN_CLEVEL 3
 #define LZ4HC_DEFAULT_CLEVEL LZ4HC_CLEVEL_DEFAULT
-/* Legacy levels 13..16 are accepted and normalized to the v1.11.1 maximum (12). */
+/* Legacy levels 13..16 are accepted and normalized to the v1.12.0 maximum (12). */
 #define LZ4HC_MAX_CLEVEL 16
 #define LZ4_STREAMHCSIZE sizeof(LZ4_streamHC_t)
 #define LZ4_STREAMHCSIZE_SIZET (sizeof(LZ4_streamHC_t) / sizeof(size_t))

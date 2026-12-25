@@ -1,7 +1,7 @@
-LZ4 v1.11.1 kernel block-codec tests
+LZ4 v1.12.0 kernel block-codec tests
 ==================================
 
-Upstream pin: aa4647fad575d01a874aaaadcdbe8e6a40e072f5 (official v1.11.1).
+Upstream pin: 36f36d0f3e59668936da3d2b3a48e85cd1613062 (official v1.12.0).
 Frame, file, CLI and threading code are NOT imported or tested here.
 The kernel codec uses caller-owned workspaces, not upstream's malloc-owning API.
 The historical foundation repair omitted the ARM64 SIMD accelerator. It is now
@@ -32,7 +32,7 @@ For independently obtained, read-only upstream sources and an existing venv:
 
   python3 -m pip install -r tools/testing/selftests/lz4/requirements.txt
   python3 tools/testing/selftests/lz4/test_codec.py --cc /path/to/native/clang \
-    --asan --ubsan --upstream /path/to/lz4-aa4647fad575d01a874aaaadcdbe8e6a40e072f5
+    --asan --ubsan --upstream /path/to/lz4-36f36d0f3e59668936da3d2b3a48e85cd1613062
   python3 tools/testing/selftests/lz4/test_build.py --cc /path/to/neutron/bin/clang
   python3 tools/testing/selftests/lz4/test_arm64.py --cc /path/to/neutron/bin/clang
   python3 tools/testing/selftests/lz4/test_ci.py \
@@ -47,7 +47,7 @@ Coverage and limitations
 ------------------------
 
 * test_codec.py compiles the three real kernel codec wrappers separately.
-  70 applicable upstream block/HC unit regressions plus four kernel tests
+  106 applicable upstream block/HC unit regressions plus four kernel tests
   exercise real STATIC preboot framing, sizes/invalid bounds, poisoned HC
   resets/canaries/levels 1..16, and bidirectional official-upstream decoding.
   The HC test covers the v1.11.1 arbitrary-first-use reset issue and the

@@ -13,5 +13,5 @@ EXPORT_SYMBOL(LZ4_setStreamDecode);
 EXPORT_SYMBOL(LZ4_decompress_safe_continue);
 
 MODULE_LICENSE("Dual BSD/GPL");
-MODULE_DESCRIPTION("LZ4 v1.11.1 lz4_decompress");
+MODULE_DESCRIPTION("LZ4 v1.12.0 lz4_decompress");
 #endif

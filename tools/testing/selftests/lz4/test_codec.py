@@ -20,22 +20,22 @@ import tempfile
 from elftools.elf.elffile import ELFFile
 from shims import ROOT, SHIMS
 
-PIN = 'aa4647fad575d01a874aaaadcdbe8e6a40e072f5'
+PIN = '36f36d0f3e59668936da3d2b3a48e85cd1613062'
 # Exact upstream source hashes; do not silently test another release.
-HASHES = {'lib/lz4.c': '2e58f124f1032f15aecc99772b7de624c4289245729fa5403506f00b06a54937',
- 'lib/lz4.h': 'c204caad0638a12c9ce80831094ec8fffb34aa57e74307067b08fc9452fc2611',
- 'lib/lz4hc.c': '44344dc172a6b8f6e4b915d0e792f32911b966d1df1d39731674327ffaec40f3',
- 'lib/lz4hc.h': '8b55bd835048b399ab451dad77d40227fcbcce5d2db7b622a79d92f36dc563e1',
- 'lib/xxhash.c': '9c5498e00479217d7573b2474397a4248127f013f24d9ef98de0281d2dd30d89',
- 'lib/xxhash.h': 'aefdd236f35130495c18764cabed3f7b216906855fc5e6a9025cd2040bc84444',
- 'programs/platform.h': '0a32f1a66f3d4966c75b3dd36c1b8a54186c25a3b7f5bd67a3594c318c8004d7',
- 'programs/util.h': 'e6720248093a05c5a76b07209d818d1719e091e97b92ddd6078549dcb79bcf15',
- 'tests/tools/datagen.c': '5101ccc0f6cdc28c790c462a69aea846b5d4c067c9733ac61bd4a2bf7e6f2e8a',
- 'tests/tools/datagen.h': '49ff2d1b70db6329f3b5d28d2befa11060a42fddbdad84b9388c40521ea6e71f',
- 'tests/unit/unittest.c': '037bdd0115275a6ff7dc18fd9ab86ab22a20386728af4bfe9b965021f6fd74be',
- 'tests/unit/unittest.h': '79c133cbbf4eedb7197a5b0c14a16856dc9c28b9a98c046ba428419e5d60841a',
- 'tests/unit/unittest_lz4.c': '121922b4aaf870f69a43eea2321121e930025bfae1b850af5f4c02086225cf3e',
- 'tests/unit/unittest_lz4hc.c': '41f06896f2c1cc7a70a96aa66ce9049e823f45fc28540c515126f83acd6ffd56'}
+HASHES = {'lib/lz4.c': '65cbd7c7c6f5a5748ddd11696e3951c5b0552bea1487d716e330b04e3f9d55cd',
+ 'lib/lz4.h': 'b91d321af29c09be42637a36eaecd84b23b29f7228ba063b88ef6bf1c1937e06',
+ 'lib/lz4hc.c': '91871b252f9868d5b3816ef7a295e0ded42744c676130126c0dfdae17a567369',
+ 'lib/lz4hc.h': 'f281d5ab69534c01c1d00819b5a8da5b659c3923e07801c5d0da7671a8f12dda',
+ 'lib/xxhash.c': '5c3591fe6e6c86a619eb26760e9520e37a6fd5152882ab5ad93f912e2a855966',
+ 'lib/xxhash.h': 'b3484771a426cda501623e187846318c0922522efd156cd0155edfcee5a59dbb',
+ 'programs/platform.h': '5f597723d89ceec9f494724e71634e289ee3d8e92f453bab272f45f0ebb3d5bf',
+ 'programs/util.h': '835f7f3a01e4d30214a540e7eba2b87292e545da7765b727f07af69e95809c90',
+ 'tests/tools/datagen.c': '8367d43f3148df224da03820ad3fe705e1285487257c5f027c0e3a8d908235d6',
+ 'tests/tools/datagen.h': '2b47c2ee34a3a39a521924d2b0e887b65e265fdcdc2505c41030849fbe6f2a39',
+ 'tests/unit/unittest.c': 'e201c183fccd4b5a89c7ee76c273c66b4005dea5fa565756710bf4c3b30f4df',
+ 'tests/unit/unittest.h': 'e4f9548cb509266fe3cb49242cf4c4a89b877dc0569197746de10ab629d1667e',
+ 'tests/unit/unittest_lz4.c': '137ab7b0bf8d7eb7a3f6fb99d57e7cc513400167fcfc5a0a9e31658af6863fbe',
+ 'tests/unit/unittest_lz4hc.c': '518d18c1daec8398c4c1d56d26bad9ba388d2f4474d6ab802a068b87de042963'}
 
 
 COMPAT_HASHES = {

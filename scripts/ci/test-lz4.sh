@@ -17,11 +17,11 @@ HOST_TEST_CC="$HOST_LLVM_BIN/clang -fuse-ld=$HOST_LLVM_BIN/ld.lld -Wno-unused-co
 mkdir -p out/lz4-tests
 work=$(mktemp -d "$ROOT/out/lz4-tests/upstream.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-pin=aa4647fad575d01a874aaaadcdbe8e6a40e072f5
+pin=36f36d0f3e59668936da3d2b3a48e85cd1613062
 curl --fail --location --retry 3 "https://codeload.github.com/lz4/lz4/tar.gz/$pin" -o "$work/upstream.tar.gz"
 mkdir "$work/source"
 tar -xzf "$work/upstream.tar.gz" --strip-components=1 -C "$work/source"
-# test_codec.py verifies every consumed upstream input against v1.11.1 hashes.
+# test_codec.py verifies every consumed upstream input against v1.12.0 hashes.
 python3 -m venv "$work/venv"
 "$work/venv/bin/pip" install --disable-pip-version-check -r tools/testing/selftests/lz4/requirements.txt
 "$work/venv/bin/python" tools/testing/selftests/lz4/test_build.py \
