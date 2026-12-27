@@ -21,6 +21,7 @@
 #include <linux/list.h>
 #include <linux/device.h>
 #include <linux/spinlock.h>
+#include "onewire_gpio.h"
 
 #ifdef CONFIG_TARGET_PROJECT_J20C
 #define ow_info	pr_err
