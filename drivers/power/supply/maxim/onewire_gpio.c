@@ -86,6 +86,9 @@ unsigned char ow_reset(void)
 	unsigned char presence = 0xFF;
 	unsigned long flags;
 
+	if (!g_onewire_data || !onewire_gpio_detected)
+		return presence;
+
 	raw_spin_lock_irqsave(&g_onewire_data->lock, flags);
 	ONE_WIRE_CONFIG_OUT;
 	ONE_WIRE_OUT_LOW;
@@ -155,6 +158,9 @@ unsigned char read_byte(void)
 	unsigned char value = 0;
 	unsigned long flags;
 
+	if (!g_onewire_data || !onewire_gpio_detected)
+		return 0xFF;
+
 	raw_spin_lock_irqsave(&g_onewire_data->lock, flags);
 	for (i = 0; i < 8; i++) {
 		if (read_bit())
@@ -171,6 +177,9 @@ void write_byte(char val)
 	unsigned char i;
 	unsigned char temp;
 	unsigned long flags;
+
+	if (!g_onewire_data || !onewire_gpio_detected)
+		return;
 
 	raw_spin_lock_irqsave(&g_onewire_data->lock, flags);
 	ONE_WIRE_CONFIG_OUT;
@@ -431,11 +440,10 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	g_onewire_data = onewire_data;
 	onewire_data->pdev = pdev;
 	platform_set_drvdata(pdev, onewire_data);
 
-	raw_spin_lock_init(&g_onewire_data->lock);
+	raw_spin_lock_init(&onewire_data->lock);
 
 	// pinctrl init
 	retval = onewire_gpio_pinctrl_init(onewire_data);
@@ -499,6 +507,9 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 		goto onewire_syfs_create_link_err;
 	}
 
+	g_onewire_data = onewire_data;
+	onewire_gpio_detected = true;
+
 	return 0;
 onewire_syfs_create_link_err:
 	if (gpio_is_valid(onewire_data->ow_gpio))
@@ -519,10 +530,14 @@ static int onewire_gpio_remove(struct platform_device *pdev)
 {
 	struct onewire_gpio_data *onewire_data = platform_get_drvdata(pdev);
 
+	onewire_gpio_detected = false;
+	g_onewire_data = NULL;
+
 	if (gpio_is_valid(onewire_data->ow_gpio)) {
 		sysfs_remove_file(&pdev->dev.kobj, &dev_attr_ow_gpio.attr);
 		gpio_free(onewire_data->ow_gpio);
 	}
+	device_destroy(onewire_class, onewire_major);
 	kfree(onewire_data);
 
 	return 0;

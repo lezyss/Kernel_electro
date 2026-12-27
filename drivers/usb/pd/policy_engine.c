@@ -355,6 +355,7 @@ static void *usbpd_ipc_log;
 #define ID_HDR_PRODUCT_VPD	6
 
 #define PD_VBUS_MAX_VOLTAGE_LIMIT		9000000
+#define PD_PPS_MAX_VOLTAGE_LIMIT		9500000
 #define PD_MAX_CURRENT_LIMIT		4000000
 #define MAX_FIXED_PDO_MA		2000
 #define MAX_NON_COMPLIANT_PPS_UA		2000000
@@ -893,9 +894,13 @@ static int pd_select_pdo(struct usbpd *pd, int pdo_pos, int uv, int ua)
 
 		curr = ua / 1000;
 
-		/* if limit_pd_vbus is enabled, pd request uv will less than pd vbus max */
-		if (pd->limit_pd_vbus && uv > pd->pd_vbus_max_limit && !pd->verifed)
+		/* Enforce 9.5V max PPS VBUS clamp (or DT limit if lower) */
+		if (uv > PD_PPS_MAX_VOLTAGE_LIMIT)
+			uv = PD_PPS_MAX_VOLTAGE_LIMIT;
+		if (pd->limit_pd_vbus && uv > pd->pd_vbus_max_limit)
 			uv = pd->pd_vbus_max_limit;
+		if (uv < PD_APDO_MIN_VOLT(pdo) * 100000)
+			uv = PD_APDO_MIN_VOLT(pdo) * 100000;
 
 		/*
 		 * workaround for Zimi and similar non-compliant QC4+/PPS chargers:

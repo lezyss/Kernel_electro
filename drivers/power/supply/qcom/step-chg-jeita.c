@@ -821,7 +821,7 @@ static int handle_jeita(struct step_chg_info *chip)
 		if (temp <= BATT_CP_COOL_THRESHOLD || temp >= BATT_CP_WARM_THRESHOLD)
 			vote(chip->cp_disable_votable, JEITA_VOTER, true, 0);
 		else if ((temp > BATT_CP_COOL_THRESHOLD + chip->jeita_fv_config->param.hysteresis)
-				|| (temp < BATT_CP_WARM_THRESHOLD - chip->jeita_fv_config->param.hysteresis))
+				&& (temp < BATT_CP_WARM_THRESHOLD - chip->jeita_fv_config->param.hysteresis))
 			vote(chip->cp_disable_votable, JEITA_VOTER, false, 0);
 	}
 
@@ -1135,10 +1135,10 @@ int qcom_step_chg_init(struct device *dev,
 
 	chip->jeita_fcc_config->param.psy_prop = POWER_SUPPLY_PROP_TEMP;
 	chip->jeita_fcc_config->param.prop_name = "BATT_TEMP";
-	chip->jeita_fcc_config->param.hysteresis = 5;
+	chip->jeita_fcc_config->param.hysteresis = 10;
 	chip->jeita_fv_config->param.psy_prop = POWER_SUPPLY_PROP_TEMP;
 	chip->jeita_fv_config->param.prop_name = "BATT_TEMP";
-	chip->jeita_fv_config->param.hysteresis = 5;
+	chip->jeita_fv_config->param.hysteresis = 10;
 
 	chip->dynamic_fv_config->prop_name = "BATT_CYCLE_COUNT";
 

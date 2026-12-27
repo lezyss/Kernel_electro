@@ -1547,6 +1547,14 @@ static void smb1398_status_change_work(struct work_struct *work)
 	if (!is_psy_voter_available(chip))
 		goto out;
 
+	rc = power_supply_get_property(chip->usb_psy,
+			POWER_SUPPLY_PROP_PRESENT, &pval);
+	if (!rc && !pval.intval) {
+		trigger_taper_count = 0;
+		if (is_client_vote_enabled(chip->div2_cp_disable_votable, SRC_VOTER))
+			goto out;
+	}
+
 	if (!is_adapter_in_cc_mode(chip))
 		vote(chip->div2_cp_disable_votable, CUTOFF_SOC_VOTER,
 				is_cutoff_soc_reached(chip), 0);
@@ -1560,6 +1568,7 @@ static void smb1398_status_change_work(struct work_struct *work)
 
 	/* If no CP charging started */
 	if (pval.intval != POWER_SUPPLY_CHARGER_SEC_CP) {
+		trigger_taper_count = 0;
 		chip->cutoff_soc_checked = false;
 		vote(chip->div2_cp_slave_disable_votable, SRC_VOTER, true, 0);
 		vote(chip->div2_cp_slave_disable_votable,
@@ -1648,8 +1657,10 @@ static void smb1398_status_change_work(struct work_struct *work)
 	 * been cast; ensure the charge pump is still enabled before
 	 * continuing.
 	 */
-	if (get_effective_result(chip->div2_cp_disable_votable))
+	if (get_effective_result(chip->div2_cp_disable_votable)) {
+		trigger_taper_count = 0;
 		goto out;
+	}
 
 	curr_vfloat_uv = get_effective_result(chip->fv_votable);
 
@@ -1690,6 +1701,7 @@ static void smb1398_status_change_work(struct work_struct *work)
 				 */
 				if (!chip->taper_work_running) {
 					chip->taper_work_running = true;
+					vote(chip->awake_votable, TAPER_VOTER, true, 0);
 					queue_work(system_long_wq,
 						&chip->taper_work);
 					pr_err("start taper_work\n");
@@ -1733,7 +1745,7 @@ static void smb1398_taper_work(struct work_struct *work)
 	struct smb1398_chip *chip = container_of(work,
 			struct smb1398_chip, taper_work);
 	union power_supply_propval pval = {0};
-	int rc, fcc_ua, fv_uv, stepper_ua, main_fcc_ua;
+	int rc, fcc_ua, fv_uv, stepper_ua, main_fcc_ua = 0;
 	bool slave_en;
 	int health, fast_charge_mode, smb_en_reason, taper_ibat_offset = 0;
 	bool ffc_cp_exiting = false;
@@ -1755,11 +1767,23 @@ static void smb1398_taper_work(struct work_struct *work)
 	if (!chip->fcc_main_votable)
 		chip->fcc_main_votable = find_votable("FCC_MAIN");
 
-	if (chip->fcc_main_votable)
-		main_fcc_ua = get_effective_result(chip->fcc_main_votable);
-
 	chip->taper_entry_fv = get_effective_result(chip->fv_votable);
 	while (true) {
+		if (!is_psy_voter_available(chip) ||
+		    get_effective_result(chip->div2_cp_disable_votable))
+			goto out;
+
+		rc = power_supply_get_property(chip->usb_psy,
+				POWER_SUPPLY_PROP_PRESENT, &pval);
+		if (rc < 0 || !pval.intval)
+			goto out;
+
+		if (chip->fcc_main_votable) {
+			main_fcc_ua = get_effective_result(chip->fcc_main_votable);
+			if (main_fcc_ua < 0)
+				main_fcc_ua = 0;
+		}
+
 		rc = power_supply_get_property(chip->batt_psy,
 				POWER_SUPPLY_PROP_HEALTH, &pval);
 		if (rc < 0) {

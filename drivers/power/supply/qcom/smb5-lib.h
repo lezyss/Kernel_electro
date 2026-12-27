@@ -132,6 +132,7 @@ enum print_reason {
 #define PD_MICRO_7P5V	7500000
 #define PD_MICRO_8P5V	8500000
 #define PD_MICRO_9V		9000000
+#define PD_PPS_MAX_UV		9500000
 #define ICL_LIMIT_LEVEL_THR		4
 
 /* defined for charger type recheck */
@@ -155,7 +156,7 @@ enum print_reason {
 #else
 #define CDP_CURRENT_UA			1500000
 #endif
-#define DCP_CURRENT_UA			2200000
+#define DCP_CURRENT_UA			1800000
 #define HVDCP_CURRENT_UA		3000000
 #define HVDCP_CLASS_B_CURRENT_UA		3100000
 #define HVDCP2_CURRENT_UA		1500000
@@ -799,6 +800,10 @@ struct smb_charger {
 	bool			already_start_step_charge_work;
 	bool			hvdcp_recheck_status;
 	bool   is_float_recheck;
+	bool			six_pin_drop_fcc_enable;
+	bool			six_pin_step_cfg_enable;
+	bool			six_pin_set_fcc_fv_enable;
+	unsigned long		batt_drain_start;
 };
 
 enum quick_charge_type {

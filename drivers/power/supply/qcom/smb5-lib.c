@@ -2320,7 +2320,43 @@ static bool smblib_is_jeita_warm_charging(struct smb_charger *chg)
 		return false;
 }
 
+static int __smblib_get_prop_batt_status(struct smb_charger *chg,
+				union power_supply_propval *val);
+
+#define BATT_DRAIN_THRESH_UA	100000
+#define BATT_DRAIN_DELAY_MS	30000
+
 int smblib_get_prop_batt_status(struct smb_charger *chg,
+				union power_supply_propval *val)
+{
+	union power_supply_propval ibat = {0, };
+	int rc;
+
+	rc = __smblib_get_prop_batt_status(chg, val);
+	if (rc < 0 || val->intval != POWER_SUPPLY_STATUS_CHARGING) {
+		chg->batt_drain_start = 0;
+		return rc;
+	}
+
+	if (smblib_get_prop_from_bms(chg, POWER_SUPPLY_PROP_CURRENT_NOW,
+					&ibat) < 0 || ibat.intval < BATT_DRAIN_THRESH_UA) {
+		chg->batt_drain_start = 0;
+		return rc;
+	}
+
+	if (!chg->batt_drain_start) {
+		chg->batt_drain_start = jiffies ?: 1;
+		return rc;
+	}
+
+	if (time_after(jiffies, chg->batt_drain_start +
+				msecs_to_jiffies(BATT_DRAIN_DELAY_MS)))
+		val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+
+	return rc;
+}
+
+static int __smblib_get_prop_batt_status(struct smb_charger *chg,
 				union power_supply_propval *val)
 {
 	union power_supply_propval pval = {0, };
@@ -5283,6 +5319,9 @@ int smblib_set_prop_pd_voltage_max(struct smb_charger *chg,
 	int rc, max_uv;
 
 	max_uv = max(val->intval, chg->voltage_min_uv);
+	if (chg->pd_active == POWER_SUPPLY_PD_PPS_ACTIVE &&
+	    max_uv > PD_PPS_MAX_UV)
+		max_uv = PD_PPS_MAX_UV;
 	if (chg->voltage_max_uv == max_uv)
 		return 0;
 
@@ -5334,6 +5373,7 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 		 */
 		vote(chg->usb_icl_votable, PD_VOTER, true, USBIN_100MA);
 		vote(chg->usb_icl_votable, USB_PSY_VOTER, false, 0);
+		vote(chg->usb_icl_votable, DCP_VOTER, false, 0);
 		vote(chg->usb_icl_votable, SW_ICL_MAX_VOTER, false, 0);
 
 		/*set the icl to PD_UNVERIFED_CURRENT when pd is not verifed*/
@@ -7398,6 +7438,9 @@ static void typec_src_removal(struct smb_charger *chg)
 		chg->trigger_taper_count = 0;
 		chg->index_vfloat = 0;
 		chg->health_not_good = false;
+		chg->six_pin_drop_fcc_enable = false;
+		chg->six_pin_step_cfg_enable = false;
+		chg->six_pin_set_fcc_fv_enable = false;
 		vote(chg->fv_votable, SIX_PIN_VFLOAT_VOTER, false, 0);
 		vote(chg->fcc_votable, SIX_PIN_VFLOAT_VOTER, false, 0);
 		vote(chg->fcc_votable, HIGH_VBAT_VOTER, false, 0);
@@ -8174,9 +8217,6 @@ static void smblib_six_pin_batt_step_chg_work(struct work_struct *work)
 	int input_present, main_charge_type, batt_capa = 50;
 	int current_fcc, health, taper_ibat_step, batt_temp = 250;
 	int interval_ms = STEP_CHG_DELAYED_MONITOR_MS;
-	static bool drop_fcc_enable = false;
-	static bool step_cfg_enable = false;
-	static bool set_fcc_fv_enable = false;
 	union power_supply_propval pval = {0, };
 
 	rc = smblib_is_input_present(chg, &input_present);
@@ -8185,12 +8225,26 @@ static void smblib_six_pin_batt_step_chg_work(struct work_struct *work)
 
 	pr_err("input_present: %d\n", input_present);
 	if (input_present == INPUT_NOT_PRESENT) {
+		chg->init_start_vbat_checked = false;
+		chg->high_vbat_step_enable = false;
+		chg->taper_ibat_hv_step = 0;
+		chg->high_vbat_fcc_step = 0;
+		chg->already_start_step_charge_work = false;
+		chg->trigger_taper_count = 0;
+		chg->index_vfloat = 0;
+		chg->health_not_good = false;
+		chg->six_pin_drop_fcc_enable = false;
+		chg->six_pin_step_cfg_enable = false;
+		chg->six_pin_set_fcc_fv_enable = false;
 		if (is_client_vote_enabled(chg->fv_votable,
 						SIX_PIN_VFLOAT_VOTER))
 			vote(chg->fv_votable, SIX_PIN_VFLOAT_VOTER, false, 0);
 		if (is_client_vote_enabled(chg->fcc_votable,
 						SIX_PIN_VFLOAT_VOTER))
 			vote(chg->fcc_votable, SIX_PIN_VFLOAT_VOTER, false, 0);
+		if (is_client_vote_enabled(chg->fcc_votable,
+						HIGH_VBAT_VOTER))
+			vote(chg->fcc_votable, HIGH_VBAT_VOTER, false, 0);
 		return;
 	}
 
@@ -8259,7 +8313,7 @@ static void smblib_six_pin_batt_step_chg_work(struct work_struct *work)
 		chg->health_not_good = true;
 		vote(chg->fv_votable, SIX_PIN_VFLOAT_VOTER, false, 0);
 		vote(chg->fcc_votable, HIGH_VBAT_VOTER, false, 0);
-	} else if ((batt_temp < 450 && batt_temp > 150) && chg->health_not_good) {
+	} else if ((batt_temp < 440 && batt_temp > 160) && chg->health_not_good) {
 		chg->health_not_good = false;
 		vote(chg->fv_votable, SIX_PIN_VFLOAT_VOTER,
 				true, chg->six_pin_step_cfg[chg->index_vfloat].vfloat_step_uv);
@@ -8280,28 +8334,28 @@ static void smblib_six_pin_batt_step_chg_work(struct work_struct *work)
 	else
 		chg->trigger_taper_count = 0;
 
-	if ((chg->trigger_taper_count >= MAX_COUNT_OF_IBAT_STEP) || step_cfg_enable) {
+	if ((chg->trigger_taper_count >= MAX_COUNT_OF_IBAT_STEP) || chg->six_pin_step_cfg_enable) {
 		chg->index_vfloat++;
-		if ((chg->index_vfloat < MAX_STEP_ENTRIES) && set_fcc_fv_enable) {
+		if ((chg->index_vfloat < MAX_STEP_ENTRIES) && chg->six_pin_set_fcc_fv_enable) {
 			vote(chg->fcc_votable, SIX_PIN_VFLOAT_VOTER,
 					true, chg->six_pin_step_cfg[chg->index_vfloat].fcc_step_ua);
 			vote(chg->fv_votable, SIX_PIN_VFLOAT_VOTER,
 					true, chg->six_pin_step_cfg[chg->index_vfloat].vfloat_step_uv);
 			vote(chg->fcc_votable, HIGH_VBAT_VOTER, false, 0);
-			step_cfg_enable = false;
-			set_fcc_fv_enable = false;
-			drop_fcc_enable = false;
+			chg->six_pin_step_cfg_enable = false;
+			chg->six_pin_set_fcc_fv_enable = false;
+			chg->six_pin_drop_fcc_enable = false;
 			chg->trigger_taper_count = 0;
 		} else {
 			chg->index_vfloat--;
-			drop_fcc_enable = true;
+			chg->six_pin_drop_fcc_enable = true;
 		}
 
 		if (chg->index_vfloat >= MAX_STEP_ENTRIES)
 			chg->index_vfloat = MAX_STEP_ENTRIES - 1;
 	}
 
-	if (drop_fcc_enable && !chg->health_not_good &&
+	if (chg->six_pin_drop_fcc_enable && !chg->health_not_good &&
 		(current_fcc >= chg->six_pin_step_cfg[chg->index_vfloat + 1].fcc_step_ua
 		+ TAPER_IBAT_TRH_HYS_UA) && (chg->index_vfloat < (MAX_STEP_ENTRIES - 1))) {
 		if (chg->taper_ibat_hv_step)
@@ -8310,18 +8364,18 @@ static void smblib_six_pin_batt_step_chg_work(struct work_struct *work)
 		else
 			vote(chg->fcc_votable, SIX_PIN_VFLOAT_VOTER,
 					true, (current_fcc - taper_ibat_step));
-	} else if (drop_fcc_enable && !chg->health_not_good &&
+	} else if (chg->six_pin_drop_fcc_enable && !chg->health_not_good &&
 		(current_fcc < chg->six_pin_step_cfg[chg->index_vfloat + 1].fcc_step_ua
 		+ TAPER_IBAT_TRH_HYS_UA) && (chg->index_vfloat < (MAX_STEP_ENTRIES - 1))) {
-		step_cfg_enable = true;
-		set_fcc_fv_enable = true;
+		chg->six_pin_step_cfg_enable = true;
+		chg->six_pin_set_fcc_fv_enable = true;
 	} else {
-		step_cfg_enable = false;
-		set_fcc_fv_enable = false;
-		drop_fcc_enable = false;
+		chg->six_pin_step_cfg_enable = false;
+		chg->six_pin_set_fcc_fv_enable = false;
+		chg->six_pin_drop_fcc_enable = false;
 	}
 
-	if ((main_charge_type == POWER_SUPPLY_CHARGE_TYPE_TAPER) || drop_fcc_enable)
+	if ((main_charge_type == POWER_SUPPLY_CHARGE_TYPE_TAPER) || chg->six_pin_drop_fcc_enable)
 		interval_ms = STEP_CHG_DELAYED_QUICK_MONITOR_MS;
 	else
 		interval_ms = STEP_CHG_DELAYED_MONITOR_MS;

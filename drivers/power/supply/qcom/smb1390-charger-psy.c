@@ -1261,6 +1261,21 @@ static void smb1390_taper_work(struct work_struct *work)
 
 	chip->taper_entry_fv = get_effective_result(chip->fv_votable);
 	while (true) {
+		if (!is_psy_voter_available(chip) ||
+		    get_effective_result(chip->disable_votable))
+			goto out;
+
+		rc = power_supply_get_property(chip->usb_psy,
+					POWER_SUPPLY_PROP_PRESENT, &pval);
+		if (rc < 0 || !pval.intval)
+			goto out;
+
+		if (chip->fcc_main_votable) {
+			main_fcc_ua = get_effective_result(chip->fcc_main_votable);
+			if (main_fcc_ua < 0)
+				main_fcc_ua = 0;
+		}
+
 		rc = power_supply_get_property(chip->batt_psy,
 					POWER_SUPPLY_PROP_CHARGE_TYPE, &pval);
 		if (rc < 0) {
