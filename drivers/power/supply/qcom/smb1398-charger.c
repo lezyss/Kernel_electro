@@ -1535,6 +1535,43 @@ static int smb1390_get_fastcharge_mode(struct smb1398_chip *chip)
 #define VFLOAT_FOR_TAPER_THR_MIN		4450000
 #define VFLOAT_FOR_FCC_THR			4480000
 #define MAX_TAPER_COUNT			2
+
+static bool smb1398_is_cp_locked_off(struct smb1398_chip *chip)
+{
+	static const char *const ignored_clients[] = {
+		USER_VOTER,
+		ILIM_VOTER,
+		SWITCHER_TOGGLE_VOTER,
+	};
+
+	return is_other_client_vote_enabled(chip->div2_cp_disable_votable,
+			ignored_clients, ARRAY_SIZE(ignored_clients));
+}
+
+static bool smb1398_release_cc_mode_overrides(struct smb1398_chip *chip)
+{
+	bool released = false;
+
+	if (chip->fcc_main_votable &&
+	    is_override_vote_enabled(chip->fcc_main_votable)) {
+		vote_override(chip->fcc_main_votable, CC_MODE_VOTER, false, 0);
+		released = true;
+	}
+
+	if (chip->usb_icl_votable &&
+	    is_override_vote_enabled(chip->usb_icl_votable)) {
+		vote_override(chip->usb_icl_votable, CC_MODE_VOTER, false, 0);
+		released = true;
+	}
+
+	if (chip->div2_cp_ilim_votable &&
+	    is_override_vote_enabled(chip->div2_cp_ilim_votable))
+		vote_override(chip->div2_cp_ilim_votable, CC_MODE_VOTER,
+				false, 0);
+
+	return released;
+}
+
 static void smb1398_status_change_work(struct work_struct *work)
 {
 	struct smb1398_chip *chip = container_of(work,
@@ -1577,7 +1614,8 @@ static void smb1398_status_change_work(struct work_struct *work)
 		vote(chip->div2_cp_disable_votable, SRC_VOTER, true, 0);
 		vote(chip->div2_cp_disable_votable, CUTOFF_SOC_VOTER, true, 0);
 		vote(chip->fcc_votable, CP_VOTER, false, 0);
-		vote(chip->div2_cp_ilim_votable, CC_MODE_VOTER, false, 0);
+		if (smb1398_release_cc_mode_overrides(chip) && chip->fcc_votable)
+			rerun_election(chip->fcc_votable);
 		goto out;
 	}
 
@@ -1659,6 +1697,10 @@ static void smb1398_status_change_work(struct work_struct *work)
 	 */
 	if (get_effective_result(chip->div2_cp_disable_votable)) {
 		trigger_taper_count = 0;
+		if (smb1398_is_cp_locked_off(chip) &&
+		    smb1398_release_cc_mode_overrides(chip) &&
+		    chip->fcc_votable)
+			rerun_election(chip->fcc_votable);
 		goto out;
 	}
 
@@ -1838,18 +1880,11 @@ static void smb1398_taper_work(struct work_struct *work)
 			 * keep CP master and slave online, disable CP.
 			 */
 			if (fcc_ua < (chip->div2_cp_min_ilim_ua * 2 + taper_ibat_offset)) {
-				if (chip->fcc_main_votable) {
-					vote_override(chip->fcc_main_votable, CC_MODE_VOTER, false, -22);
-
-					if (chip->usb_icl_votable)
-						vote_override(chip->usb_icl_votable, CC_MODE_VOTER, false, -22);
-
-					vote(chip->fcc_main_votable, MAIN_FCC_VOTER, true, fcc_ua + main_fcc_ua);
-
-					/* Main FCC updated re-calculate FCC */
-					rerun_election(chip->fcc_votable);
-				}
 				vote(chip->div2_cp_disable_votable, TAPER_VOTER, true, 0);
+				vote(chip->fcc_votable, CP_VOTER, false, 0);
+				smb1398_release_cc_mode_overrides(chip);
+				if (chip->fcc_votable)
+					rerun_election(chip->fcc_votable);
 				goto out;
 			}
 			/*

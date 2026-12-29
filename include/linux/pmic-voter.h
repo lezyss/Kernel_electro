@@ -27,6 +27,9 @@ enum votable_type {
 bool is_client_vote_enabled(struct votable *votable, const char *client_str);
 bool is_client_vote_enabled_locked(struct votable *votable,
 							const char *client_str);
+bool is_other_client_vote_enabled(struct votable *votable,
+				const char *const *ignored_clients,
+				int num_ignored);
 bool is_override_vote_enabled(struct votable *votable);
 bool is_override_vote_enabled_locked(struct votable *votable);
 int get_client_vote(struct votable *votable, const char *client_str);

@@ -1642,6 +1642,24 @@ static int smb5_usb_main_get_prop(struct power_supply *psy,
 }
 
 #define ILIM_ADJ_PC		10
+static bool smb5_is_cp_locked_off(struct smb_charger *chg)
+{
+	static const char *const ignored_clients[] = {
+		USER_VOTER,
+		"ILIM_VOTER",
+		"SWITCHER_TOGGLE_VOTER",
+	};
+
+	if (chg->sec_chg_selected != POWER_SUPPLY_CHARGER_SEC_CP)
+		return true;
+
+	if (!chg->cp_disable_votable)
+		chg->cp_disable_votable = find_votable("CP_DISABLE");
+
+	return is_other_client_vote_enabled(chg->cp_disable_votable,
+			ignored_clients, ARRAY_SIZE(ignored_clients));
+}
+
 static int smb5_usb_main_set_prop(struct power_supply *psy,
 		enum power_supply_property psp,
 		const union power_supply_propval *val)
@@ -1727,6 +1745,13 @@ static int smb5_usb_main_set_prop(struct power_supply *psy,
 		rerun_election(chg->fcc_votable);
 		break;
 	case POWER_SUPPLY_PROP_FORCE_MAIN_FCC:
+		if (val->intval >= 0 && smb5_is_cp_locked_off(chg)) {
+			if (is_override_vote_enabled(chg->fcc_main_votable))
+				vote_override(chg->fcc_main_votable,
+						CC_MODE_VOTER, false, 0);
+			rerun_election(chg->fcc_votable);
+			break;
+		}
 		vote_override(chg->fcc_main_votable, CC_MODE_VOTER,
 				(val->intval < 0) ? false : true, val->intval);
 		if (val->intval >= 0)
@@ -1736,8 +1761,16 @@ static int smb5_usb_main_set_prop(struct power_supply *psy,
 		rerun_election(chg->fcc_votable);
 		break;
 	case POWER_SUPPLY_PROP_FORCE_MAIN_ICL:
-		vote_override(chg->usb_icl_votable, CC_MODE_VOTER,
-				(val->intval < 0)||( chg->cc_un_compliant_detected == true ) ? false : true, val->intval);
+		if (val->intval >= 0 &&
+		    (chg->cc_un_compliant_detected || smb5_is_cp_locked_off(chg))) {
+			if (is_override_vote_enabled(chg->usb_icl_votable))
+				vote_override(chg->usb_icl_votable,
+						CC_MODE_VOTER, false, 0);
+		} else {
+			vote_override(chg->usb_icl_votable, CC_MODE_VOTER,
+					(val->intval < 0) ? false : true,
+					val->intval);
+		}
 		/* Main ICL updated re-calculate ILIM */
 		if (real_chg_type == POWER_SUPPLY_TYPE_USB_HVDCP_3 ||
 			real_chg_type == POWER_SUPPLY_TYPE_USB_HVDCP_3P5)

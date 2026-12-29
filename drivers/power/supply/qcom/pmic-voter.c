@@ -269,6 +269,41 @@ bool is_client_vote_enabled(struct votable *votable, const char *client_str)
 	return enabled;
 }
 
+bool is_other_client_vote_enabled(struct votable *votable,
+				const char *const *ignored_clients,
+				int num_ignored)
+{
+	int i, j;
+	bool enabled = false;
+
+	if (!votable)
+		return false;
+
+	lock_votable(votable);
+	for (i = 0; i < votable->num_clients && votable->client_strs[i]; i++) {
+		bool ignore = false;
+
+		if (!votable->votes[i].enabled)
+			continue;
+
+		for (j = 0; j < num_ignored; j++) {
+			if (ignored_clients && ignored_clients[j] &&
+			    !strcmp(votable->client_strs[i], ignored_clients[j])) {
+				ignore = true;
+				break;
+			}
+		}
+
+		if (!ignore) {
+			enabled = true;
+			break;
+		}
+	}
+	unlock_votable(votable);
+
+	return enabled;
+}
+
 /**
  * get_client_vote() -
  * get_client_vote_locked() -
@@ -564,10 +599,11 @@ int vote_override(struct votable *votable, const char *override_client,
 			votable->override_result = val;
 		}
 	} else {
+		votable->override_result = -EINVAL;
+		votable->override_client = NULL;
 		rc = votable->callback(votable, votable->data,
 			votable->effective_result,
 			get_client_str(votable, votable->effective_client_id));
-		votable->override_result = -EINVAL;
 	}
 
 out:
