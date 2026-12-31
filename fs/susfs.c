@@ -26,6 +26,7 @@
 #include <linux/rcupdate.h>
 #include <linux/string.h>
 #include <linux/hash.h>
+#include <linux/seccomp.h>
 #include <linux/susfs.h>
 #include "fuse/fuse_i.h"
 #include "mount.h"
@@ -389,9 +390,13 @@ __attribute__((hot)) bool susfs_is_inode_sus_path(struct inode *inode)
 	uid_t uid = current_uid().val % 100000;
 	struct fuse_inode *fi = NULL;
 
-	if (uid < 10000 || !inode) {
+	// Make sure we target for user apps only.
+	if (uid < 10000 || !inode)
 		return false;
-	}
+
+	// Make sure root allowed apps can always see the sus paths.
+	if (IS_ENABLED(CONFIG_SECCOMP) && !seccomp_mode(&current->seccomp))
+		return false;
 
 	if (inode->i_sb->s_magic == FUSE_SUPER_MAGIC) {
 		fi = get_fuse_inode(inode);
