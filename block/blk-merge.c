@@ -303,6 +303,21 @@ void blk_recalc_rq_segments(struct request *rq)
 	bool no_sg_merge = !!test_bit(QUEUE_FLAG_NO_SG_MERGE,
 			&rq->q->queue_flags);
 
+	if (rq->bio && (bio_op(rq->bio) == REQ_OP_DISCARD ||
+			bio_op(rq->bio) == REQ_OP_SECURE_ERASE)) {
+		struct bio *bio = rq->bio;
+		unsigned int nr_phys_segs = 0;
+
+		if (queue_max_discard_segments(rq->q) > 1) {
+			for_each_bio(bio)
+				nr_phys_segs++;
+		} else {
+			nr_phys_segs = 1;
+		}
+		rq->nr_phys_segments = nr_phys_segs;
+		return;
+	}
+
 	rq->nr_phys_segments = __blk_recalc_rq_segments(rq->q, rq->bio,
 			no_sg_merge);
 }
@@ -709,6 +724,9 @@ static struct request *attempt_merge(struct request_queue *q,
 	if (req->write_hint != next->write_hint)
 		return NULL;
 
+	if (req->ioprio != next->ioprio)
+		return NULL;
+
 	/*
 	 * If we are allowed to merge, then append bio list
 	 * from next to rq and release next. merge_requests_fn
@@ -757,7 +775,6 @@ static struct request *attempt_merge(struct request_queue *q,
 	 */
 	blk_account_io_merge(next);
 
-	req->ioprio = ioprio_best(req->ioprio, next->ioprio);
 	if (blk_rq_cpu_valid(next))
 		req->cpu = next->cpu;
 
@@ -838,6 +855,9 @@ bool blk_rq_merge_ok(struct request *rq, struct bio *bio)
 	 * non-hint IO.
 	 */
 	if (rq->write_hint != bio->bi_write_hint)
+		return false;
+
+	if (rq->ioprio != bio_prio(bio))
 		return false;
 
 	/* Only merge if the crypt contexts are compatible */
